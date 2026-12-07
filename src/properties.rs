@@ -91,7 +91,9 @@ fn unescape(raw: &str, number: usize) -> Result<String, PropertiesError> {
             Some('f') => units.push(0x0C),
             Some('u') => {
                 let hex: String = chars.by_ref().take(4).collect();
-                let unit = (hex.len() == 4)
+                // Four hexadecimal digits, as Properties.load reads them:
+                // from_str_radix would take a sign as well.
+                let unit = (hex.len() == 4 && hex.chars().all(|d| d.is_ascii_hexdigit()))
                     .then(|| u16::from_str_radix(&hex, 16).ok())
                     .flatten()
                     .ok_or(PropertiesError {
@@ -107,7 +109,13 @@ fn unescape(raw: &str, number: usize) -> Result<String, PropertiesError> {
             None => {}
         }
     }
-    Ok(String::from_utf16_lossy(&units))
+    // A \u escape can write half a surrogate pair, which is no text: a key or a
+    // template is refused for it, not written with U+FFFD in its place, which
+    // would be another sentence, or the same key as another.
+    String::from_utf16(&units).map_err(|_| PropertiesError {
+        line: number,
+        reason: "an unpaired surrogate",
+    })
 }
 
 #[cfg(test)]
@@ -147,5 +155,23 @@ mod tests {
     fn a_malformed_unicode_escape_is_an_error() {
         let error = load_properties("ok=1\nbad=\\u12").unwrap_err();
         assert_eq!(error.line, 2);
+        assert_eq!(load_properties("signed=\\u+041").unwrap_err().line, 1);
+    }
+
+    #[test]
+    fn an_escape_that_leaves_half_a_surrogate_pair_is_an_error() {
+        for text in [
+            "lone=x\\ud800",
+            "low=\\udc00",
+            "reversed=\\ude00\\ud83d",
+            "key\\ud800=1",
+        ] {
+            let error = load_properties(text).unwrap_err();
+            assert_eq!(
+                (error.line, error.reason),
+                (1, "an unpaired surrogate"),
+                "{text}"
+            );
+        }
     }
 }

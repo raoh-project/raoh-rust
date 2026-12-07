@@ -98,6 +98,10 @@ impl Messages {
     /// the `messages*.properties` of Raoh for Java: one `raoh.<key>=<template>` per entry,
     /// `\uXXXX` escapes and continued lines included. The `raoh.` prefix is optional. The
     /// catalogue falls back to nothing; give it one with [`falling_back_to`](Self::falling_back_to).
+    ///
+    /// A `\u` not followed by four hexadecimal digits is an error, as in the JDK, and so is a
+    /// `\u` escape that leaves half a surrogate pair, which is no text: a template is an issue's
+    /// sentence, and a key names one.
     pub fn from_properties(text: &str) -> Result<Self, PropertiesError> {
         let pairs = properties::load_properties(text).map_err(|e| PropertiesError {
             line: e.line,

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `Messages::from_properties` gives an error for a `\u` escape that leaves half a surrogate pair,
+  in a key or a template. It wrote U+FFFD in its place, another sentence than the one written,
+  and two keys that differed only there became one. It also refuses a `\u` followed by a sign,
+  such as `\u+041`, which it read as `A` and `Properties.load` refuses.
+
 ## 0.9.0 - 2026-10-05
 
 The major and minor version are now the version of the Raoh Specification the crate follows, and
