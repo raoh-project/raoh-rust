@@ -596,8 +596,7 @@ mod tests {
 
     #[test]
     fn a_serde_json_number_is_read_from_its_text_when_it_keeps_one() {
-        let minus_zero =
-            serde_json::Value::Number(serde_json::Number::from_string_unchecked("-0".into()));
+        let minus_zero: serde_json::Value = serde_json::from_str("-0").unwrap();
         assert!(f64().decode(&minus_zero).unwrap().is_sign_negative());
         assert_eq!(i32().decode(&minus_zero).unwrap(), 0);
         let big: serde_json::Value =

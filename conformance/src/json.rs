@@ -44,7 +44,12 @@ pub fn value(node: &Node) -> Value {
     match node {
         Node::Null => Value::Null,
         Node::Bool(b) => Value::Bool(*b),
-        Node::Number(lexeme) => Value::Number(Number::from_string_unchecked(lexeme.to_string())),
+        Node::Number(lexeme) => Value::Number(
+            lexeme
+                .to_string()
+                .parse::<Number>()
+                .expect("a Node holds a JSON number, which serde_json reads as written"),
+        ),
         Node::String(s) => Value::String(s.clone()),
         Node::Array(items) => Value::Array(items.iter().map(value).collect()),
         Node::Object(members) => Value::Object(
