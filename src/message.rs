@@ -94,14 +94,15 @@ impl Messages {
         Self::default()
     }
 
-    /// Reads a catalogue written as Java's `Properties.load` reads a `.properties` file, such as
-    /// the `messages*.properties` of Raoh for Java: one `raoh.<key>=<template>` per entry,
-    /// `\uXXXX` escapes and continued lines included. The `raoh.` prefix is optional. The
-    /// catalogue falls back to nothing; give it one with [`falling_back_to`](Self::falling_back_to).
+    /// Reads a catalogue written in the syntax of Java's `Properties.load`, such as the
+    /// `messages*.properties` of Raoh for Java: one `raoh.<key>=<template>` per entry, `\uXXXX`
+    /// escapes and continued lines included. The `raoh.` prefix is optional. The catalogue falls
+    /// back to nothing; give it one with [`falling_back_to`](Self::falling_back_to).
     ///
-    /// A `\u` not followed by four hexadecimal digits is an error, as in the JDK, and so is a
-    /// `\u` escape that leaves half a surrogate pair, which is no text: a template is an issue's
-    /// sentence, and a key names one.
+    /// A `\u` not followed by four hexadecimal digits is an error, as in the JDK. Unlike a Java
+    /// string, a key and a template are Unicode scalar values, so a `\u` escape that leaves half a
+    /// surrogate pair is an error too, where the JDK takes it: a template is an issue's sentence,
+    /// and a key names one. [`PropertiesError::line`] is the line the entry starts on.
     pub fn from_properties(text: &str) -> Result<Self, PropertiesError> {
         let pairs = properties::load_properties(text).map_err(|e| PropertiesError {
             line: e.line,
@@ -265,6 +266,26 @@ mod tests {
             Messages::english().resolve(&issue),
             "must be between 1 and {max}"
         );
+    }
+
+    /// A catalogue holds text: half a surrogate pair is refused in a key and in a template, at the
+    /// line its entry starts on, and U+FFFD written as such is a template like any other.
+    #[test]
+    fn a_catalogue_holds_only_text() {
+        assert_eq!(
+            Messages::from_properties("key\\uD800=value")
+                .unwrap_err()
+                .line(),
+            1
+        );
+        assert_eq!(
+            Messages::from_properties("ok=1\nbad=\\\n  \\uD800")
+                .unwrap_err()
+                .line(),
+            2
+        );
+        let messages = Messages::from_properties("key=\\uFFFD").unwrap();
+        assert_eq!(messages.template("key"), Some("\u{FFFD}"));
     }
 
     #[test]

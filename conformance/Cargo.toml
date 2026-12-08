@@ -11,5 +11,5 @@ description = "Runs the cases of the Raoh Specification on raoh and writes a run
 
 [dependencies]
 raoh = { path = "..", features = ["arbitrary_precision", "preserve_order"] }
-serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+serde_json = { version = "1.0.152", features = ["arbitrary_precision", "preserve_order"] }
 indexmap = "2"

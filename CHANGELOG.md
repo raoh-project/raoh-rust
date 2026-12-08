@@ -7,7 +7,12 @@
 - `Messages::from_properties` gives an error for a `\u` escape that leaves half a surrogate pair,
   in a key or a template. It wrote U+FFFD in its place, another sentence than the one written,
   and two keys that differed only there became one. It also refuses a `\u` followed by a sign,
-  such as `\u+041`, which it read as `A` and `Properties.load` refuses.
+  such as `\u+041`, which it read as `A` and `Properties.load` refuses. The syntax of a catalogue
+  is that of `Properties.load`; its keys and templates are Unicode scalar values, which a Java
+  string need not be.
+- The crate requires `serde_json` 1.0.152 or later. With `arbitrary_precision`, earlier versions
+  write the number `-0` as `0`, so `f64()` and `f32()` read a `-0` from `serde_json` as positive
+  zero.
 
 ## 0.9.0 - 2026-10-05
 

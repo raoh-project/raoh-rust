@@ -1,6 +1,11 @@
-//! Reading a `.properties` file as Java's `Properties.load` does, so that a catalogue of Raoh for
-//! Java, or of the Raoh Specification, reads here as it reads there. No Rust crate reads one with
-//! the same escapes and continuation lines.
+//! Reading a `.properties` file in the syntax of Java's `Properties.load`, so that a catalogue of
+//! Raoh for Java, or of the Raoh Specification, reads here as it reads there. No Rust crate reads
+//! one with the same escapes and continuation lines.
+//!
+//! The syntax is Java's; the values are not. Java reads a key or a value as UTF-16 code units, and
+//! takes a `\u` escape that leaves half a surrogate pair. Here a key and a value are text, Unicode
+//! scalar values as a Rust `String` holds, and such an escape is an error: a catalogue Java reads
+//! with one is refused here, as one that holds no sentence where it means to.
 
 /// Where [`load_properties`] stopped reading.
 #[derive(Debug)]
@@ -9,14 +14,17 @@ pub(crate) struct PropertiesError {
     pub(crate) reason: &'static str,
 }
 
-/// `Properties.load(Reader)`: the key and value pairs of a `.properties` text, in order.
+/// The key and value pairs of a `.properties` text, in order, read in the syntax of
+/// `Properties.load(Reader)`.
 ///
 /// A logical line continues onto the next when it ends in an odd number of backslashes, and the
 /// next line's leading whitespace is skipped. Lines that are blank or whose first character other
 /// than whitespace is `#` or `!` are comments. A key ends at the first `=`, `:` or whitespace not
 /// escaped; whitespace around the separator is skipped. Both key and value undo the escapes `\t`,
 /// `\n`, `\r`, `\f` and `\uXXXX`, and a backslash before any other character stands for that
-/// character. A `\u` not followed by four hexadecimal digits is an error, as in the JDK.
+/// character. A `\u` not followed by four hexadecimal digits is an error, as in the JDK; one that
+/// leaves half a surrogate pair is an error too, where the JDK takes it. An error is at the line
+/// the entry starts on.
 pub(crate) fn load_properties(text: &str) -> Result<Vec<(String, String)>, PropertiesError> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let is_space = |c: char| matches!(c, ' ' | '\t' | '\u{000C}');
@@ -90,16 +98,20 @@ fn unescape(raw: &str, number: usize) -> Result<String, PropertiesError> {
             Some('r') => units.push(u16::from(b'\r')),
             Some('f') => units.push(0x0C),
             Some('u') => {
-                let hex: String = chars.by_ref().take(4).collect();
-                // Four hexadecimal digits, as Properties.load reads them:
-                // from_str_radix would take a sign as well.
-                let unit = (hex.len() == 4 && hex.chars().all(|d| d.is_ascii_hexdigit()))
-                    .then(|| u16::from_str_radix(&hex, 16).ok())
-                    .flatten()
-                    .ok_or(PropertiesError {
-                        line: number,
-                        reason: "malformed \\uXXXX encoding",
-                    })?;
+                // Four hexadecimal digits, each read as Properties.load reads it, and
+                // nothing else: no sign, no fewer.
+                let mut unit = 0u16;
+                for _ in 0..4 {
+                    let digit =
+                        chars
+                            .next()
+                            .and_then(|c| c.to_digit(16))
+                            .ok_or(PropertiesError {
+                                line: number,
+                                reason: "malformed \\uXXXX encoding",
+                            })?;
+                    unit = unit << 4 | digit as u16;
+                }
                 units.push(unit);
             }
             Some(other) => {
