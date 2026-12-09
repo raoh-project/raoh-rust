@@ -361,23 +361,50 @@ mod tests {
     }
 
     #[test]
-    fn issues_are_written_a_line_each_that_no_input_can_split_or_reorder() {
-        let held =
-            "a: \n\\\u{0}\t\r\u{1b}\u{7f}\u{85}\u{9b}\u{2028}\u{2029}\u{61c}\u{202e}\u{1f600}";
-        let written = "\\n\\\\\\u{0}\\t\\r\\u{1b}\\u{7f}\\u{85}\\u{9b}\\u{2028}\\u{2029}\\u{61c}\\u{202e}\u{1f600}";
+    fn issues_are_written_a_line_each_as_the_specification_writes_them() {
+        // Every character the specification's table escapes, as the table writes it.
+        let (mut held, mut written) = (String::from("\\"), String::from("\\\\"));
+        let escaped = [
+            '\u{0}'..='\u{1f}',
+            '\u{7f}'..='\u{9f}',
+            '\u{61c}'..='\u{61c}',
+            '\u{200e}'..='\u{200f}',
+            '\u{2028}'..='\u{202e}',
+            '\u{2066}'..='\u{2069}',
+        ];
+        for c in escaped.into_iter().flatten() {
+            held.push(c);
+            match c {
+                '\t' => written.push_str("\\t"),
+                '\n' => written.push_str("\\n"),
+                '\r' => written.push_str("\\r"),
+                c => written.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
+            }
+        }
+        // The characters just outside each range, and one outside the BMP, are written as they are.
+        let kept = "\u{20}\u{7e}\u{a0}\u{61b}\u{61d}\u{200d}\u{2010}\u{2027}\u{202f}\u{2065}\u{206a}\u{1f600}";
+        let (name, message) = (format!("a: {held}{kept}"), format!("m: {held}{kept}"));
         let issues: Issues = vec![
             Issue::new(codes::UNKNOWN_FIELD)
-                .at(at(held))
-                .with_message(held),
+                .at(at(&name))
+                .with_message(message.clone()),
             Issue::new(codes::REQUIRED).at(at("")),
             Issue::new(codes::REQUIRED),
         ]
         .into();
-        // A colon in a path is escaped, so the first colon of a line ends the path.
+        // A colon in a path is escaped, so the first colon of a line ends the path; U+007E is the
+        // JSON Pointer's ~0.
+        let kept_in_path = kept.replace('~', "~0");
         assert_eq!(
             issues.to_string(),
-            format!("/a\\u{{3a}} {written}: a: {written}\n/: is required\n(root): is required")
+            format!(
+                "/a\\u{{3a}} {written}{kept_in_path}: m: {written}{kept}\n/: is required\n(root): is required"
+            )
         );
+        // Writing the line leaves the issue as it was.
+        let first = &issues.as_slice()[0];
+        assert_eq!(first.message(), message);
+        assert_eq!(first.path(), &at(&name));
     }
 
     #[test]

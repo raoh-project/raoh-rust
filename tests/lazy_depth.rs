@@ -149,12 +149,12 @@ fn a_lazy_that_is_its_own_decoder_stops() {
     );
 
     // The message writes a member name for a log; the path keeps it as it is.
-    let name = "a\nb\\c\u{7f}\u{2028}";
+    let name = "a: \nb\\c\u{7f}\u{2028}";
     let stop = self::stop(dict(stops()).decode(&json!({ name: null })));
     assert_eq!(stop.path(), &[name].into_iter().collect::<Pointer>());
     assert_eq!(
         stop.to_string(),
-        "a run would go deeper than 128 lazy decoders at /a\\nb\\\\c\\u{7f}\\u{2028}"
+        "a run would go deeper than 128 lazy decoders at /a\\u{3a} \\nb\\\\c\\u{7f}\\u{2028}"
     );
 }
 

@@ -225,10 +225,11 @@ impl fmt::Display for Pointer {
 /// Writes `text` for a line of a log, as the Raoh Specification's "Issues in a log" writes a
 /// message: a backslash as two, a tab, line feed or carriage return as `\t`, `\n` or `\r`, and
 /// any other control character (U+0000 to U+001F, U+007F to U+009F), a line or paragraph
-/// separator (U+2028, U+2029) or a character that overrides the bidirectional order (U+061C,
-/// U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) as `\u{…}` with its code point in lowercase
-/// hexadecimal. Text from the input cannot make one line read as two, nor be shown in another
-/// order, and it is read back from what is written exactly.
+/// separator (U+2028, U+2029) or a character that sets the bidirectional order without being seen
+/// (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) as `\u{…}` with its code point in
+/// lowercase hexadecimal. Text from the input cannot make one line read as two, and it is read
+/// back from what is written exactly. This keeps the characters a program reads, not what a
+/// viewer shows: right-to-left letters are still ordered by their own direction.
 pub(crate) fn write_for_log(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
     text.chars().try_for_each(|c| write_char_for_log(f, c))
 }
