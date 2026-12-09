@@ -170,6 +170,32 @@ fn the_depth_one_child_or_candidate_reaches_is_not_carried_to_the_next() {
     assert_eq!(candidates.decode(&chain(LIMIT)), Ok(LIMIT + 1));
 }
 
+/// A `lazy` entered as deep as a run goes, through itself, whose decoder at the bottom decodes a
+/// tree as deep as the limit allows with `decode`, from the root.
+static DECODES_FROM_THE_ROOT_AT_THE_LIMIT: LazyLock<BoxDecoder<Json, usize>> =
+    LazyLock::new(|| {
+        let entered = Arc::new(AtomicUsize::new(0));
+        lazy(move || {
+            let entered = Arc::clone(&entered);
+            decoder_fn(move |input: &Json, path: &Path<'_>| {
+                if entered.fetch_add(1, Ordering::Relaxed) + 1 < LIMIT {
+                    DECODES_FROM_THE_ROOT_AT_THE_LIMIT.decode_at(input, path)
+                } else {
+                    tree(Arc::default()).decode(&chain(LIMIT))
+                }
+            })
+        })
+        .boxed()
+    });
+
+#[test]
+fn a_decode_from_the_root_inside_a_run_is_a_run_of_its_own() {
+    assert_eq!(
+        DECODES_FROM_THE_ROOT_AT_THE_LIMIT.decode(&json!(null)),
+        Ok(LIMIT + 1)
+    );
+}
+
 #[test]
 fn recover_does_not_replace_a_stop() {
     stop(stops().recover(()).decode(&json!(null)));
