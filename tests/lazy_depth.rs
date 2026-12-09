@@ -2,9 +2,10 @@
 //! Specification's `evaluation.md` asks an implementation to test it.
 
 use raoh::json::prelude::*;
-use raoh::json::{Field, View};
+use raoh::json::{Field, Input, Members, View};
 use raoh::{DecodeError, Path, Pointer, Stopped, decoder_fn};
 use std::cell::Cell;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -77,6 +78,50 @@ fn as_told(runs: &Cell<usize>) -> impl Decoder<Json, Output = ()> + '_ {
         View::String("stop") => stops().decode_at(input, path),
         _ => counted(runs).decode_at(input, path),
     })
+}
+
+/// An object that counts in `viewed` each time it is looked at, and in `handed` each member it
+/// hands out to a walk over its members.
+struct Watched {
+    members: Vec<(&'static str, Value)>,
+    viewed: Cell<usize>,
+    handed: Cell<usize>,
+}
+
+impl Watched {
+    fn new(members: Vec<(&'static str, Value)>) -> Self {
+        Self {
+            members,
+            viewed: Cell::new(0),
+            handed: Cell::new(0),
+        }
+    }
+}
+
+impl Input for Watched {
+    fn view(&self) -> View<'_> {
+        self.viewed.set(self.viewed.get() + 1);
+        View::Object(self)
+    }
+}
+
+impl Members for Watched {
+    fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    fn get(&self, name: &str) -> Option<&Json> {
+        let (_, value) = self.members.iter().find(|(n, _)| *n == name)?;
+        Some(value)
+    }
+
+    fn try_each(&self, visit: &mut dyn FnMut(&str, &Json) -> ControlFlow<()>) -> ControlFlow<()> {
+        for (name, value) in &self.members {
+            self.handed.set(self.handed.get() + 1);
+            visit(name, value)?;
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 #[test]
@@ -182,7 +227,10 @@ fn a_strict_decoder_reports_no_unknown_member_after_a_stop() {
             .strict()
             .decode(&input),
     );
-    stop(strict(stops(), ["a"]).decode(&input));
+    // The run stopped inside, so the strict decoder does not look at the input at all.
+    let watched = Watched::new(vec![("a", json!(null)), ("unknown", json!(1))]);
+    stop(strict(stops(), ["a"]).decode(&watched));
+    assert_eq!(watched.viewed.get(), 0);
 }
 
 #[test]
@@ -197,9 +245,14 @@ fn a_list_neither_gathers_a_stop_nor_reads_the_elements_after_it() {
 }
 
 #[test]
-fn a_dict_neither_gathers_a_stop_nor_decodes_the_members_after_it() {
+fn a_dict_neither_gathers_a_stop_nor_reads_the_members_after_it() {
     let runs = Cell::new(0);
-    let input: Value = serde_json::from_str(r#"{"a": "fail", "b": "stop", "c": "run"}"#).unwrap();
+    let input = Watched::new(vec![
+        ("a", json!("fail")),
+        ("b", json!("stop")),
+        ("c", json!("run")),
+    ]);
     stop(dict(as_told(&runs)).decode(&input));
     assert_eq!(runs.get(), 0);
+    assert_eq!(input.handed.get(), 2);
 }

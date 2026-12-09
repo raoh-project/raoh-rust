@@ -147,7 +147,8 @@ impl<D: Decoder<Json>> Decoder<Json> for StrictMembers<D> {
 }
 
 /// `result`, followed by `unknown_field` for every member of an object `input` that is not in
-/// `known` and that `result` has not already reported unknown. A stop is given as it is.
+/// `known` and that `result` has not already reported unknown. A stop is given as it is, before
+/// anything of `input` is read.
 ///
 /// Each member is looked up in `known` and among the members `result` reported, both sets built
 /// once, so the time this takes grows with the number of members and of issues, not with their
@@ -158,13 +159,13 @@ fn reject_unknown<T>(
     path: &Path<'_>,
     known: &HashSet<String>,
 ) -> Result<T, DecodeError> {
-    let View::Object(members) = input.view() else {
-        return result;
-    };
     let reported = match &result {
         Ok(_) => HashSet::new(),
         Err(DecodeError::Issues(issues)) => reported_unknown(issues, path),
         Err(DecodeError::Stopped(_)) => return result,
+    };
+    let View::Object(members) = input.view() else {
+        return result;
     };
     let mut unknown = Issues::new();
     members.each(&mut |name, _| {

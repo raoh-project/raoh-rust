@@ -17,6 +17,12 @@
   `Decoder` of your own returns `DecodeError` from `decode_at`, a function given to `decoder_fn`
   returns it too, and both pass on the stop of a decoder they call, as `?` does. The function
   given to `and_then` still returns its own error, `E: Into<Issues>`.
+- `Members` goes over the members with `try_each`, whose visitor gives `ControlFlow::Break` to end
+  the walk, and an implementation of `Members` writes `try_each` instead of `each`; `each` is
+  provided from it. A run that stops in the middle of a `dict` reads no member after the one it
+  stopped at, and a strict decoder whose run stopped does not look at the input: `dict` went on
+  over every member of the object without decoding them, and `strict` looked at the input before
+  it passed the stop on.
 - `Path` carries how many `lazy` decoders the run is inside. Its pointer and its text leave the
   count out, so an `Issue` or a `Stopped` keeps the location alone. A decode from `Path::ROOT`
   is a run of its own.

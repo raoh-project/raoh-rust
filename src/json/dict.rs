@@ -7,6 +7,7 @@ use crate::error::{DecodeError, gather};
 use crate::issue::Issues;
 use crate::path::Path;
 use indexmap::IndexMap;
+use std::ops::ControlFlow;
 
 /// A decoder of a JSON object used as a map, whose every member `value` reads.
 ///
@@ -69,19 +70,18 @@ impl<D: Decoder<Json>> Decoder<Json> for Dict<D> {
         let mut values = IndexMap::with_capacity(members.len());
         let mut issues = Issues::new();
         let mut stopped = None;
-        members.each(&mut |key, member| {
-            // `each` cannot be left early, so once the run has stopped the members after it are
-            // passed over without being decoded.
-            if stopped.is_some() {
-                return;
-            }
+        let _ = members.try_each(&mut |key, member| {
             match gather(&mut issues, self.value.decode_at(member, &path.key(key))) {
                 Ok(Some(value)) => {
                     values.insert(key.to_owned(), value);
                 }
                 Ok(None) => {}
-                Err(stop) => stopped = Some(stop),
+                Err(stop) => {
+                    stopped = Some(stop);
+                    return ControlFlow::Break(());
+                }
             }
+            ControlFlow::Continue(())
         });
         if let Some(stop) = stopped {
             return Err(stop.into());
