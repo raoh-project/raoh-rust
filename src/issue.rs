@@ -361,17 +361,22 @@ mod tests {
     }
 
     #[test]
-    fn issues_are_written_a_line_each_that_no_input_can_split() {
+    fn issues_are_written_a_line_each_that_no_input_can_split_or_reorder() {
+        let held =
+            "a: \n\\\u{0}\t\r\u{1b}\u{7f}\u{85}\u{9b}\u{2028}\u{2029}\u{61c}\u{202e}\u{1f600}";
+        let written = "\\n\\\\\\u{0}\\t\\r\\u{1b}\\u{7f}\\u{85}\\u{9b}\\u{2028}\\u{2029}\\u{61c}\\u{202e}\u{1f600}";
         let issues: Issues = vec![
-            Issue::new(codes::REQUIRED),
             Issue::new(codes::UNKNOWN_FIELD)
-                .at(at("a\nb\\c"))
-                .with_message("x\r\n/d: forged\u{2028}\u{7f}"),
+                .at(at(held))
+                .with_message(held),
+            Issue::new(codes::REQUIRED).at(at("")),
+            Issue::new(codes::REQUIRED),
         ]
         .into();
+        // A colon in a path is escaped, so the first colon of a line ends the path.
         assert_eq!(
             issues.to_string(),
-            "(root): is required\n/a\\nb\\\\c: x\\r\\n/d: forged\\u{2028}\\u{7f}"
+            format!("/a\\u{{3a}} {written}: a: {written}\n/: is required\n(root): is required")
         );
     }
 

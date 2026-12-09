@@ -184,13 +184,17 @@ impl<S: Into<String>> FromIterator<S> for Pointer {
 
 impl Pointer {
     /// Writes this pointer for a line of a log: `root` at the root, and elsewhere as `Display`
-    /// writes it, with the escapes of [`write_for_log`], so that no member name can make one line
-    /// read as two. Every text of this crate that names a path for a person writes it with this.
+    /// writes it, with the escapes of [`write_for_log`] and a colon as `\u{3a}`, so that no member
+    /// name can make one line read as two or move the colon that ends the path. Every text of this
+    /// crate that names a path for a person writes it with this.
     pub(crate) fn fmt_for_log(&self, f: &mut fmt::Formatter<'_>, root: &str) -> fmt::Result {
         if self.is_root() {
             return f.write_str(root);
         }
-        self.write_with(f, write_char_for_log)
+        self.write_with(f, |f, c| match c {
+            ':' => f.write_str("\\u{3a}"),
+            c => write_char_for_log(f, c),
+        })
     }
 
     fn write_with(
@@ -218,10 +222,13 @@ impl fmt::Display for Pointer {
     }
 }
 
-/// Writes `text` for a line of a log, where it can hold text from the input: a backslash as two,
-/// a tab, line feed or carriage return as `\t`, `\n` or `\r`, and any other control character
-/// (general category Cc, DEL and C1 included) or a line or paragraph separator (U+2028, U+2029)
-/// as `\u{…}` with its code point in hexadecimal. No input can make one line read as two.
+/// Writes `text` for a line of a log, as the Raoh Specification's "Issues in a log" writes a
+/// message: a backslash as two, a tab, line feed or carriage return as `\t`, `\n` or `\r`, and
+/// any other control character (U+0000 to U+001F, U+007F to U+009F), a line or paragraph
+/// separator (U+2028, U+2029) or a character that overrides the bidirectional order (U+061C,
+/// U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) as `\u{…}` with its code point in lowercase
+/// hexadecimal. Text from the input cannot make one line read as two, nor be shown in another
+/// order, and it is read back from what is written exactly.
 pub(crate) fn write_for_log(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
     text.chars().try_for_each(|c| write_char_for_log(f, c))
 }
@@ -232,9 +239,15 @@ fn write_char_for_log(f: &mut fmt::Formatter<'_>, c: char) -> fmt::Result {
         '\t' => f.write_str("\\t"),
         '\n' => f.write_str("\\n"),
         '\r' => f.write_str("\\r"),
-        c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => {
-            write!(f, "\\u{{{:x}}}", u32::from(c))
-        }
+        '\u{0}'..='\u{1f}'
+        | '\u{7f}'..='\u{9f}'
+        | '\u{2028}'
+        | '\u{2029}'
+        | '\u{61c}'
+        | '\u{200e}'
+        | '\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2066}'..='\u{2069}' => write!(f, "\\u{{{:x}}}", u32::from(c)),
         c => fmt::Write::write_char(f, c),
     }
 }
