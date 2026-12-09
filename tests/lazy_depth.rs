@@ -1,0 +1,194 @@
+//! How deep a run goes into `lazy` decoders, and what a stopped run reports, as the Raoh
+//! Specification's `evaluation.md` asks an implementation to test it.
+
+use raoh::json::prelude::*;
+use raoh::json::{Field, View};
+use raoh::{DecodeError, Path, Pointer, Stopped, decoder_fn};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
+
+const LIMIT: usize = 128;
+
+/// A decoder of a tree, recursing as one written for real input does: through an object, its
+/// `children` field and a list, to a `lazy`. It gives how many levels deep the tree goes, and
+/// counts in `built` each decoder its `lazy` builds.
+fn tree(built: Arc<AtomicUsize>) -> BoxDecoder<Json, usize> {
+    let inner = Arc::clone(&built);
+    let children = lazy(move || {
+        inner.fetch_add(1, Ordering::Relaxed);
+        tree(Arc::clone(&inner))
+    });
+    object((field("children", children.list()),))
+        .map(|(children,)| 1 + children.into_iter().max().unwrap_or(0))
+        .boxed()
+}
+
+fn node(children: Vec<Value>) -> Value {
+    json!({ "children": children })
+}
+
+/// A chain of `levels` nodes below the root, built as a value: no JSON reader's bound on nesting
+/// is in the way.
+fn chain(levels: usize) -> Value {
+    let mut tree = node(vec![]);
+    for _ in 0..levels {
+        tree = node(vec![tree]);
+    }
+    tree
+}
+
+/// The path of the `lazy` at `levels` below the root of a chain.
+fn lazy_at(levels: usize) -> Pointer {
+    (0..levels).flat_map(|_| ["children", "0"]).collect()
+}
+
+fn stop<T: std::fmt::Debug>(result: Result<T, DecodeError>) -> Stopped {
+    match result.unwrap_err() {
+        DecodeError::Stopped(stop) => stop,
+        DecodeError::Issues(issues) => panic!("the run reported issues, not a stop: {issues}"),
+    }
+}
+
+/// A `lazy` whose decoder is that `lazy` itself: it reads no input, and stops any run it is in.
+static ITSELF: LazyLock<BoxDecoder<Json, ()>> = LazyLock::new(|| lazy(|| &*ITSELF).boxed());
+
+fn stops() -> &'static BoxDecoder<Json, ()> {
+    &ITSELF
+}
+
+fn fails() -> impl Decoder<Json, Output = ()> {
+    decoder_fn(|_: &Json, path: &Path<'_>| Err(Issue::new("fails").at(path.to_pointer()).into()))
+}
+
+/// A decoder that counts in `runs` each time it runs.
+fn counted(runs: &Cell<usize>) -> impl Decoder<Json, Output = ()> + '_ {
+    decoder_fn(move |_: &Json, _: &Path<'_>| {
+        runs.set(runs.get() + 1);
+        Ok(())
+    })
+}
+
+/// A decoder that does what its input, a string, says: `"fail"` reports an issue, `"stop"` stops
+/// the run, and anything else is counted in `runs`.
+fn as_told(runs: &Cell<usize>) -> impl Decoder<Json, Output = ()> + '_ {
+    decoder_fn(move |input: &Json, path: &Path<'_>| match input.view() {
+        View::String("fail") => fails().decode_at(input, path),
+        View::String("stop") => stops().decode_at(input, path),
+        _ => counted(runs).decode_at(input, path),
+    })
+}
+
+#[test]
+fn a_tree_as_deep_as_the_limit_is_decoded_and_one_level_deeper_stops_without_building_the_lazy_it_did_not_enter()
+ {
+    let built = Arc::new(AtomicUsize::new(0));
+    assert_eq!(
+        tree(Arc::clone(&built)).decode(&chain(LIMIT)),
+        Ok(LIMIT + 1)
+    );
+
+    let built = Arc::new(AtomicUsize::new(0));
+    let stop = stop(tree(Arc::clone(&built)).decode(&chain(LIMIT + 1)));
+    assert_eq!(stop.limit() as usize, LIMIT);
+    assert_eq!(stop.path(), &lazy_at(LIMIT + 1));
+    // One decoder for each `lazy` entered, and none for the one the run did not enter.
+    assert_eq!(built.load(Ordering::Relaxed), LIMIT);
+}
+
+#[test]
+fn a_lazy_that_is_its_own_decoder_stops() {
+    let stop = stop(stops().decode(&json!(null)));
+    assert!(stop.path().is_root());
+}
+
+#[test]
+fn the_depth_one_child_or_candidate_reaches_is_not_carried_to_the_next() {
+    let decoder = tree(Arc::default());
+    // Each child is the top of a chain as deep as the limit allows below the root.
+    let side_by_side = node(vec![chain(LIMIT - 1), chain(LIMIT - 1)]);
+    assert_eq!(decoder.decode(&side_by_side), Ok(LIMIT + 1));
+
+    let fails_as_deep = tree(Arc::default()).and_then(|_| Err(Issue::new("deep")));
+    let candidates = one_of((fails_as_deep, tree(Arc::default())));
+    assert_eq!(candidates.decode(&chain(LIMIT)), Ok(LIMIT + 1));
+}
+
+#[test]
+fn recover_does_not_replace_a_stop() {
+    stop(stops().recover(()).decode(&json!(null)));
+}
+
+#[test]
+fn recover_with_does_not_hand_a_stop_to_its_function() {
+    let runs = Cell::new(0);
+    let decoder = stops().recover_with(|_| runs.set(runs.get() + 1));
+    stop(decoder.decode(&json!(null)));
+    assert_eq!(runs.get(), 0);
+}
+
+#[test]
+fn one_of_does_not_try_the_candidate_after_a_stop() {
+    let runs = Cell::new(0);
+    stop(one_of((stops(), counted(&runs))).decode(&json!(null)));
+    let candidates: Vec<Box<dyn Decoder<Json, Output = ()> + '_>> =
+        vec![Box::new(stops()), Box::new(counted(&runs))];
+    stop(one_of(candidates).decode(&json!(null)));
+    assert_eq!(runs.get(), 0);
+}
+
+#[test]
+fn a_tuple_neither_gathers_a_stop_nor_runs_the_parts_after_it() {
+    let runs = Cell::new(0);
+    stop((fails(), stops(), counted(&runs)).decode(&json!(null)));
+    assert_eq!(runs.get(), 0);
+}
+
+#[test]
+fn an_object_neither_gathers_a_stop_nor_reads_the_fields_after_it() {
+    let runs = Cell::new(0);
+    let input = json!({"a": "fail", "b": "stop", "c": "run"});
+    let fields = (
+        field("a", as_told(&runs)),
+        field("b", as_told(&runs)),
+        field("c", as_told(&runs)),
+    );
+    stop(object(fields).decode(&input));
+    let fields: Vec<Field<_>> = ["a", "b", "c"]
+        .into_iter()
+        .map(|name| field(name, as_told(&runs)))
+        .collect();
+    stop(object(fields).decode(&input));
+    assert_eq!(runs.get(), 0);
+}
+
+#[test]
+fn a_strict_decoder_reports_no_unknown_member_after_a_stop() {
+    let runs = Cell::new(0);
+    let input = json!({"a": "stop", "unknown": 1});
+    stop(
+        object((field("a", as_told(&runs)),))
+            .strict()
+            .decode(&input),
+    );
+    stop(strict(stops(), ["a"]).decode(&input));
+}
+
+#[test]
+fn a_list_neither_gathers_a_stop_nor_reads_the_elements_after_it() {
+    let runs = Cell::new(0);
+    stop(
+        as_told(&runs)
+            .list()
+            .decode(&json!(["fail", "stop", "run"])),
+    );
+    assert_eq!(runs.get(), 0);
+}
+
+#[test]
+fn a_dict_neither_gathers_a_stop_nor_decodes_the_members_after_it() {
+    let runs = Cell::new(0);
+    let input: Value = serde_json::from_str(r#"{"a": "fail", "b": "stop", "c": "run"}"#).unwrap();
+    stop(dict(as_told(&runs)).decode(&input));
+    assert_eq!(runs.get(), 0);
+}

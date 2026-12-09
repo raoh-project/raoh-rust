@@ -2,7 +2,8 @@ use super::Json;
 use super::steps::Steps;
 use super::string::StringDecoder;
 use crate::decoder::Decoder;
-use crate::issue::{Issue, Issues};
+use crate::error::DecodeError;
+use crate::issue::Issue;
 use crate::path::Path;
 use crate::value::temporal::Chronological;
 use crate::{codes, message_keys};
@@ -23,7 +24,7 @@ use std::cmp::Ordering;
 /// let start: Date = "2024-01-01".parse().unwrap();
 /// let day = string().date().after(start);
 /// assert!(day.decode(&json!("2024-01-02")).is_ok());
-/// let issues = day.decode(&json!("2024-01-01")).unwrap_err();
+/// let issues = day.decode(&json!("2024-01-01")).unwrap_err().into_issues().unwrap();
 /// assert_eq!(issues.iter().next().unwrap().message(), "must be after 2024-01-01");
 /// ```
 #[derive(Clone, Debug)]
@@ -44,13 +45,13 @@ impl<T> TemporalDecoder<T> {
 impl<T: Chronological> Decoder<Json> for TemporalDecoder<T> {
     type Output = T;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<T, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<T, DecodeError> {
         let text = self.string.decode_at(input, path)?;
         let value = T::read(&text).ok_or_else(|| {
             self.steps
                 .base_issue(Issue::at_path(path, codes::INVALID_FORMAT).with_message_key(T::KEY))
         })?;
-        self.steps.run(value, path)
+        Ok(self.steps.run(value, path)?)
     }
 }
 

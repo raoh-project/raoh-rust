@@ -4,7 +4,8 @@ use super::string::StringDecoder;
 use super::text::Source;
 use super::{View, required};
 use crate::decoder::Decoder;
-use crate::issue::{Issue, Issues};
+use crate::error::DecodeError;
+use crate::issue::Issue;
 use crate::path::Path;
 use crate::value::decimal::Decimal;
 use crate::{codes, message_keys};
@@ -60,7 +61,7 @@ impl DecimalDecoder {
 impl Decoder<Json> for DecimalDecoder {
     type Output = Decimal;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<Decimal, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<Decimal, DecodeError> {
         let found = match &self.source {
             Source::Json => match input.view() {
                 View::Number(n) => Decimal::read(&n.lexeme()).ok_or_else(|| {
@@ -81,7 +82,7 @@ impl Decoder<Json> for DecimalDecoder {
             }
         };
         let value = found.map_err(|issue| self.steps.base_issue(issue))?;
-        self.steps.run(value, path)
+        Ok(self.steps.run(value, path)?)
     }
 }
 
@@ -233,6 +234,7 @@ impl DecimalDecoder {
 mod tests {
     use super::*;
     use crate::MetaValue;
+    use crate::error::UnwrapIssues;
     use serde_json::json;
 
     fn d(text: &str) -> Decimal {
@@ -241,7 +243,7 @@ mod tests {
 
     #[test]
     fn scale_counts_fraction_digits() {
-        let issues = decimal().scale(1).decode(&json!(1.25)).unwrap_err();
+        let issues = decimal().scale(1).decode(&json!(1.25)).unwrap_issues();
         let issue = issues.iter().next().unwrap();
         assert_eq!(issue.code(), "invalid_scale");
         assert_eq!(issue.meta()["actualScale"], MetaValue::from(2));
@@ -249,7 +251,7 @@ mod tests {
 
     #[test]
     fn positive_reports_zero_as_the_bound() {
-        let issues = decimal().positive().decode(&json!(0)).unwrap_err();
+        let issues = decimal().positive().decode(&json!(0)).unwrap_issues();
         assert_eq!(
             issues.iter().next().unwrap().meta()["min"],
             MetaValue::from(Decimal::zero())
@@ -262,7 +264,7 @@ mod tests {
         let issues = decimal()
             .min(d("0.0005"))
             .decode(&json!(0.0001))
-            .unwrap_err();
+            .unwrap_issues();
         assert_eq!(
             issues.iter().next().unwrap().message(),
             "must be at least 0.0005"
@@ -279,7 +281,7 @@ mod tests {
         };
         assert_eq!(read("1e3").unwrap(), "1E+3");
         assert_eq!(read(".5").unwrap(), "0.5");
-        let issues = read("1,5").unwrap_err();
+        let issues = read("1,5").unwrap_issues();
         let issue = issues.iter().next().unwrap();
         assert_eq!(issue.meta()["expected"], MetaValue::from("decimal"));
         assert!(!issue.meta().contains_key("actual"));

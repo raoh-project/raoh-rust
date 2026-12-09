@@ -1,6 +1,16 @@
 use raoh::json::prelude::*;
 use raoh::{BoxDecoder, Issue, Messages, MetaValue, decoder_fn};
 
+trait UnwrapIssues {
+    fn unwrap_issues(self) -> Issues;
+}
+
+impl<T: std::fmt::Debug> UnwrapIssues for Result<T, DecodeError> {
+    fn unwrap_issues(self) -> Issues {
+        self.unwrap_err().into_issues().unwrap()
+    }
+}
+
 fn paths(issues: &Issues) -> Vec<String> {
     issues.iter().map(|i| i.path().to_string()).collect()
 }
@@ -10,7 +20,7 @@ fn a_tuple_reports_the_issues_of_every_part_in_the_order_written() {
     let decoder = object((field("c", i64()), field("a", string()), field("b", bool())));
     let issues = decoder
         .decode(&json!({"a": 1, "b": 2, "c": "3"}))
-        .unwrap_err();
+        .unwrap_issues();
     assert_eq!(paths(&issues), ["/c", "/a", "/b"]);
 }
 
@@ -48,7 +58,7 @@ fn and_then_moves_its_issues_to_where_the_decoder_is_exactly_once() {
     let decoder = object((field("trip", object((field("period", period),))),));
     let issues = decoder
         .decode(&json!({"trip": {"period": {"start": 2, "end": 1}}}))
-        .unwrap_err();
+        .unwrap_issues();
     assert_eq!(paths(&issues), ["/trip/period/end"]);
 }
 
@@ -65,7 +75,7 @@ fn pipe_hands_the_output_on_at_the_same_path() {
         }
     });
     let decoder = object((field("n", i64().pipe(even)),));
-    let issues = decoder.decode(&json!({"n": 3})).unwrap_err();
+    let issues = decoder.decode(&json!({"n": 3})).unwrap_issues();
     assert_eq!(paths(&issues), ["/n"]);
 }
 
@@ -74,7 +84,7 @@ fn with_default_covers_only_missing_or_null() {
     let decoder = object((field("page", u32().with_default(1)),));
     assert_eq!(decoder.decode(&json!({})).unwrap(), (1,));
     assert_eq!(decoder.decode(&json!({"page": null})).unwrap(), (1,));
-    let issues = decoder.decode(&json!({"page": "x"})).unwrap_err();
+    let issues = decoder.decode(&json!({"page": "x"})).unwrap_issues();
     assert_eq!(issues.iter().next().unwrap().code(), "type_mismatch");
 }
 
@@ -88,7 +98,7 @@ fn recover_covers_every_failure() {
 #[test]
 fn refine_reports_its_message_as_a_custom_one() {
     let decoder = i64().refine(|n| n % 2 == 0, "odd", "must be even");
-    let issues = decoder.decode(&json!(3)).unwrap_err();
+    let issues = decoder.decode(&json!(3)).unwrap_issues();
     let issue = issues.iter().next().unwrap();
     assert_eq!(issue.code(), "odd");
     assert_eq!(issue.custom_message(), Some("must be even"));
@@ -97,7 +107,7 @@ fn refine_reports_its_message_as_a_custom_one() {
 #[test]
 fn one_of_lists_each_candidate_issues() {
     let decoder = one_of((i64().map(|n| n.to_string()), string().min_length(3)));
-    let issues = decoder.decode(&json!("ab")).unwrap_err();
+    let issues = decoder.decode(&json!("ab")).unwrap_issues();
     let issue = issues.iter().next().unwrap();
     assert_eq!(issue.code(), "one_of_failed");
     let candidates = issue.meta()["candidates"].as_list().unwrap();
@@ -161,7 +171,7 @@ fn a_boxed_decoder_is_shared_across_threads() {
 
 #[test]
 fn from_str_reports_text_that_is_not_json() {
-    let issues = from_str(&i64(), "[1,").unwrap_err();
+    let issues = from_str(&i64(), "[1,").unwrap_issues();
     let issue = issues.iter().next().unwrap();
     assert_eq!(issue.code(), "invalid_format");
     assert!(issue.path().is_root());

@@ -1,4 +1,5 @@
 use crate::decoder::{Decoder, Nullish};
+use crate::error::DecodeError;
 use crate::issue::{Issue, Issues};
 use crate::path::Path;
 use std::borrow::Cow;
@@ -23,7 +24,7 @@ where
 {
     type Output = U;
 
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<U, Issues> {
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<U, DecodeError> {
         self.inner.decode_at(input, path).map(&self.f)
     }
 }
@@ -49,9 +50,9 @@ where
 {
     type Output = U;
 
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<U, Issues> {
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<U, DecodeError> {
         let value = self.inner.decode_at(input, path)?;
-        (self.f)(value).map_err(|e| e.into().rebase(path))
+        (self.f)(value).map_err(|e| e.into().rebase(path).into())
     }
 }
 
@@ -75,7 +76,7 @@ where
 {
     type Output = B::Output;
 
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<B::Output, Issues> {
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<B::Output, DecodeError> {
         let value = self.first.decode_at(input, path)?;
         self.then.decode_at(&value, path)
     }
@@ -108,7 +109,7 @@ where
 {
     type Output = D::Output;
 
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<D::Output, Issues> {
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<D::Output, DecodeError> {
         let value = self.inner.decode_at(input, path)?;
         if (self.predicate)(&value) {
             Ok(value)
@@ -141,7 +142,7 @@ where
 {
     type Output = T;
 
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<T, Issues> {
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<T, DecodeError> {
         if input.is_null_or_missing() {
             Ok(self.value.clone())
         } else {
@@ -170,11 +171,12 @@ where
 {
     type Output = T;
 
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<T, Issues> {
-        Ok(self
-            .inner
-            .decode_at(input, path)
-            .unwrap_or_else(|_| self.value.clone()))
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<T, DecodeError> {
+        match self.inner.decode_at(input, path) {
+            Err(DecodeError::Issues(_)) => Ok(self.value.clone()),
+            // A value, or a stop, which is not an issue and so is not replaced.
+            other => other,
+        }
     }
 }
 
@@ -198,10 +200,11 @@ where
 {
     type Output = D::Output;
 
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<D::Output, Issues> {
-        Ok(self
-            .inner
-            .decode_at(input, path)
-            .unwrap_or_else(|issues| (self.f)(&issues)))
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<D::Output, DecodeError> {
+        match self.inner.decode_at(input, path) {
+            Err(DecodeError::Issues(issues)) => Ok((self.f)(&issues)),
+            // A value, or a stop, which is not an issue and so is not handed to `f`.
+            other => other,
+        }
     }
 }

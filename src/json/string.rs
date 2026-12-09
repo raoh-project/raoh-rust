@@ -7,7 +7,8 @@ use super::temporal::TemporalDecoder;
 use super::unexpected;
 use super::{Json, View};
 use crate::decoder::Decoder;
-use crate::issue::{Issue, Issues};
+use crate::error::DecodeError;
+use crate::issue::Issue;
 use crate::path::Path;
 use crate::value::temporal::{Date, DateTime, Instant, OffsetDateTime, Time};
 use crate::value::uri::Uri;
@@ -36,7 +37,8 @@ use std::sync::{Arc, Mutex, TryLockError};
 ///
 /// let name = string().trim().non_blank().max_length(5);
 /// assert_eq!(name.decode(&json!("  Ken ")).unwrap(), "Ken");
-/// assert_eq!(name.decode(&json!("   ")).unwrap_err().iter().next().unwrap().code(), "blank");
+/// let issues = name.decode(&json!("   ")).unwrap_err().into_issues().unwrap();
+/// assert_eq!(issues.iter().next().unwrap().code(), "blank");
 /// ```
 #[derive(Clone, Debug, Default)]
 pub struct StringDecoder {
@@ -51,10 +53,13 @@ pub fn string() -> StringDecoder {
 impl Decoder<Json> for StringDecoder {
     type Output = String;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<String, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<String, DecodeError> {
         match input.view() {
-            View::String(s) => self.steps.run(s.to_owned(), path),
-            _ => Err(self.steps.base_issue(unexpected(path, "string", input))),
+            View::String(s) => Ok(self.steps.run(s.to_owned(), path)?),
+            _ => Err(self
+                .steps
+                .base_issue(unexpected(path, "string", input))
+                .into()),
         }
     }
 }
@@ -112,11 +117,11 @@ impl StringDecoder {
     /// use raoh::json::prelude::*;
     ///
     /// let code = string().min_length(3).message("too short a code");
-    /// let issues = code.decode(&json!("ab")).unwrap_err();
+    /// let issues = code.decode(&json!("ab")).unwrap_err().into_issues().unwrap();
     /// assert_eq!(issues.iter().next().unwrap().message(), "too short a code");
     ///
     /// let name = string().trim().message("give a name");
-    /// let issues = name.decode(&Value::Null).unwrap_err();
+    /// let issues = name.decode(&Value::Null).unwrap_err().into_issues().unwrap();
     /// assert_eq!(issues.iter().next().unwrap().message(), "give a name");
     /// ```
     pub fn message(mut self, message: impl Into<String>) -> Self {
@@ -571,7 +576,7 @@ impl<T> Parse<T> {
     }
 }
 
-fn conversion_failed(path: &Path<'_>, key: &'static str, custom: &Option<String>) -> Issues {
+fn conversion_failed(path: &Path<'_>, key: &'static str, custom: &Option<String>) -> DecodeError {
     let issue = Issue::at_path(path, codes::INVALID_FORMAT).with_message_key(key);
     match custom {
         Some(custom) => issue.with_message(custom.clone()).into(),
@@ -582,7 +587,7 @@ fn conversion_failed(path: &Path<'_>, key: &'static str, custom: &Option<String>
 impl<T: FromStr> Decoder<Json> for Parse<T> {
     type Output = T;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<T, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<T, DecodeError> {
         let s = self.string.decode_at(input, path)?;
         s.parse()
             .map_err(|_| conversion_failed(path, codes::INVALID_FORMAT, &self.message))
@@ -607,7 +612,7 @@ impl UuidDecoder {
 impl Decoder<Json> for UuidDecoder {
     type Output = Uuid;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<Uuid, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<Uuid, DecodeError> {
         let s = self.string.decode_at(input, path)?;
         s.parse()
             .map_err(|_| conversion_failed(path, message_keys::INVALID_FORMAT_UUID, &self.message))
@@ -634,7 +639,7 @@ impl UriDecoder {
 impl Decoder<Json> for UriDecoder {
     type Output = Uri;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<Uri, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<Uri, DecodeError> {
         let s = self.string.decode_at(input, path)?;
         let key = if self.web {
             message_keys::INVALID_FORMAT_URL
@@ -705,11 +710,12 @@ fn is_email(s: &str) -> bool {
 mod tests {
     use super::*;
     use crate::MetaValue;
+    use crate::error::UnwrapIssues;
     use serde_json::Value;
     use serde_json::json;
 
-    fn first<T: std::fmt::Debug>(result: Result<T, Issues>) -> Issue {
-        result.unwrap_err().into_iter().next().unwrap()
+    fn first<T: std::fmt::Debug>(result: Result<T, DecodeError>) -> Issue {
+        result.unwrap_issues().into_iter().next().unwrap()
     }
 
     #[test]
@@ -726,7 +732,7 @@ mod tests {
             .min_length(3)
             .email()
             .decode(&json!("a"))
-            .unwrap_err();
+            .unwrap_issues();
         assert_eq!(issues.len(), 1);
         assert_eq!(issues.iter().next().unwrap().code(), "too_short");
     }

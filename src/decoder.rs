@@ -1,6 +1,7 @@
 //! The decoder abstraction and the adapters it composes with.
 
 use crate::combinator::{AndThen, Map, Pipe, Recover, RecoverWith, Refine, WithDefault};
+use crate::error::DecodeError;
 use crate::issue::Issues;
 use crate::path::Path;
 use std::borrow::Cow;
@@ -25,18 +26,30 @@ use std::borrow::Cow;
 ///     u32().range(0..=150).map(Age)
 /// }
 ///
-/// let issues = age().decode(&json!(200)).unwrap_err();
+/// let issues = age().decode(&json!(200)).unwrap_err().into_issues().unwrap();
 /// assert_eq!(issues.iter().next().unwrap().code(), "out_of_range");
 /// ```
+///
+/// A decode is a run, and a run can stop before it has an answer: one that would go deeper than
+/// 128 [`lazy`](crate::lazy) decoders gives [`DecodeError::Stopped`], which is not an issue and
+/// says nothing about whether the input conforms. Any decoder can stop this way, since whether it
+/// reaches a `lazy` cannot be seen from outside it.
+///
+/// A decoder you write takes part in the run it is called in: it passes the `path` it was given,
+/// or one made from it with [`Path::key`] or [`Path::index`], to every decoder it calls, and
+/// passes a stop on as it is, as `?` does. A decoder called with [`Path::ROOT`], or through
+/// [`decode`](Self::decode), starts a run of its own, which goes as deep as any run; how deep
+/// recursion across such runs goes is not counted, and is the caller's to bound.
 pub trait Decoder<I: ?Sized> {
     /// What a successful decode gives.
     type Output;
 
-    /// Decodes `input` found at `path`. Issues are reported at `path` or below it.
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, Issues>;
+    /// Decodes `input` found at `path`, as part of the run `path` was given in. Issues are
+    /// reported at `path` or below it.
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, DecodeError>;
 
-    /// Decodes `input` as the root of what is read.
-    fn decode(&self, input: &I) -> Result<Self::Output, Issues> {
+    /// Decodes `input` as the root of what is read, as a run of its own.
+    fn decode(&self, input: &I) -> Result<Self::Output, DecodeError> {
         self.decode_at(input, &Path::ROOT)
     }
 
@@ -75,7 +88,8 @@ pub trait Decoder<I: ?Sized> {
     ///     .and_then(|(start, end)| Period::new(start, end));
     /// let decoder = object((field("period", period),));
     ///
-    /// let issues = decoder.decode(&json!({"period": {"start": 2, "end": 1}})).unwrap_err();
+    /// let error = decoder.decode(&json!({"period": {"start": 2, "end": 1}})).unwrap_err();
+    /// let issues = error.into_issues().unwrap();
     /// assert_eq!(issues.iter().next().unwrap().path().to_string(), "/period");
     /// ```
     fn and_then<F, U, E>(self, f: F) -> AndThen<Self, F>
@@ -134,7 +148,9 @@ pub trait Decoder<I: ?Sized> {
         WithDefault::new(self, value)
     }
 
-    /// A decoder that gives `value` whenever this one fails, whatever the issue.
+    /// A decoder that gives `value` whenever this one reports issues, whatever they are.
+    ///
+    /// A run that stopped has no issues, so it stays stopped: `value` does not replace a stop.
     fn recover(self, value: Self::Output) -> Recover<Self, Self::Output>
     where
         Self: Sized,
@@ -143,7 +159,9 @@ pub trait Decoder<I: ?Sized> {
         Recover::new(self, value)
     }
 
-    /// A decoder that gives what `f` makes of the issues whenever this one fails.
+    /// A decoder that gives what `f` makes of the issues whenever this one reports issues.
+    ///
+    /// A run that stopped has no issues, so it stays stopped and `f` is not called.
     ///
     /// ```
     /// use raoh::json::prelude::*;
@@ -182,7 +200,7 @@ pub type BoxDecoder<I, O> = Box<dyn Decoder<I, Output = O> + Send + Sync>;
 impl<I: ?Sized, D: Decoder<I> + ?Sized> Decoder<I> for &D {
     type Output = D::Output;
 
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, Issues> {
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
         (**self).decode_at(input, path)
     }
 }
@@ -190,7 +208,7 @@ impl<I: ?Sized, D: Decoder<I> + ?Sized> Decoder<I> for &D {
 impl<I: ?Sized, D: Decoder<I> + ?Sized> Decoder<I> for Box<D> {
     type Output = D::Output;
 
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, Issues> {
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
         (**self).decode_at(input, path)
     }
 }
@@ -198,7 +216,7 @@ impl<I: ?Sized, D: Decoder<I> + ?Sized> Decoder<I> for Box<D> {
 impl<I: ?Sized, D: Decoder<I> + ?Sized> Decoder<I> for std::sync::Arc<D> {
     type Output = D::Output;
 
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, Issues> {
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
         (**self).decode_at(input, path)
     }
 }
@@ -213,10 +231,13 @@ impl<I: ?Sized, D: Decoder<I> + ?Sized> Decoder<I> for std::sync::Arc<D> {
 /// });
 /// assert!(even.decode(&3).is_err());
 /// ```
+///
+/// The function takes part in the run as a [`Decoder`] does: it passes the path it is given, or
+/// one made from it, to the decoders it calls, and passes their stop on.
 pub fn decoder_fn<I, O, F>(f: F) -> FnDecoder<F>
 where
     I: ?Sized,
-    F: Fn(&I, &Path<'_>) -> Result<O, Issues>,
+    F: Fn(&I, &Path<'_>) -> Result<O, DecodeError>,
 {
     FnDecoder(f)
 }
@@ -227,11 +248,11 @@ pub struct FnDecoder<F>(F);
 
 impl<I: ?Sized, O, F> Decoder<I> for FnDecoder<F>
 where
-    F: Fn(&I, &Path<'_>) -> Result<O, Issues>,
+    F: Fn(&I, &Path<'_>) -> Result<O, DecodeError>,
 {
     type Output = O;
 
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<O, Issues> {
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<O, DecodeError> {
         (self.0)(input, path)
     }
 }

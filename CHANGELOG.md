@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Changed
+
+- A run goes at most 128 `lazy` decoders deep along one chain of calls, as the Raoh
+  Specification's `evaluation.md` fixes. A run that would enter the 129th stops there, before
+  that `lazy` builds or runs its decoder, and reports the limit and the path of the `lazy` it did
+  not enter. A stop is not an issue: `recover` and `recover_with` do not replace it, `one_of` does
+  not try another candidate, and tuples, `object`, `strict`, `list` and `dict` neither gather it
+  nor go on. Input nested deeper than that, or a `lazy` that reaches itself without reading any
+  input, ran until the stack overflowed.
+- A decode gives `Result<T, DecodeError>` instead of `Result<T, Issues>`. `DecodeError` is
+  `Issues(Issues)` or `Stopped(Stopped)`; `into_issues`, `issues` and `stopped` take it apart, and
+  `From<Issues>` and `From<Issue>` build one. No conversion goes from a `Stopped` to `Issues`. A
+  `Decoder` of your own returns `DecodeError` from `decode_at`, a function given to `decoder_fn`
+  returns it too, and both pass on the stop of a decoder they call, as `?` does. The function
+  given to `and_then` still returns its own error, `E: Into<Issues>`.
+- `Path` carries how many `lazy` decoders the run is inside. Its pointer and its text leave the
+  count out, so an `Issue` or a `Stopped` keeps the location alone. A decode from `Path::ROOT`
+  is a run of its own.
+
 ### Fixed
 
 - `Messages::from_properties` gives an error for a `\u` escape that leaves half a surrogate pair,

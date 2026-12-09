@@ -63,7 +63,8 @@ pub use temporal::TemporalDecoder;
 
 use crate::codes;
 use crate::decoder::Decoder;
-use crate::issue::{Issue, Issues};
+use crate::error::DecodeError;
+use crate::issue::Issue;
 use crate::path::Path;
 
 /// Everything needed to write decoders over JSON.
@@ -73,7 +74,7 @@ pub mod prelude {
         f32, f64, field, flat, from_str, i32, i64, literal, object, optional_field, presence_field,
         strict, string, u32, u64, variant,
     };
-    pub use crate::{BoxDecoder, Decoder, Issue, Issues, Presence, lazy, one_of};
+    pub use crate::{BoxDecoder, DecodeError, Decoder, Issue, Issues, Presence, lazy, one_of};
     pub use serde_json::{Value, json};
 }
 
@@ -86,11 +87,11 @@ pub mod prelude {
 /// ```
 /// use raoh::json::prelude::*;
 ///
-/// let issues = from_str(&i64(), "{").unwrap_err();
+/// let issues = from_str(&i64(), "{").unwrap_err().into_issues().unwrap();
 /// assert_eq!(issues.iter().next().unwrap().code(), "invalid_format");
 /// assert!(from_str(&f64(), "-0").unwrap().is_sign_negative());
 /// ```
-pub fn from_str<D: Decoder<Json>>(decoder: &D, text: &str) -> Result<D::Output, Issues> {
+pub fn from_str<D: Decoder<Json>>(decoder: &D, text: &str) -> Result<D::Output, DecodeError> {
     let node: Node = text.parse()?;
     decoder.decode(&node)
 }

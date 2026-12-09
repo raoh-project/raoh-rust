@@ -2,7 +2,8 @@ use super::string::{StringDecoder, string};
 use super::{Json, View};
 use super::{missing, type_mismatch};
 use crate::decoder::Decoder;
-use crate::issue::{Issue, Issues};
+use crate::error::DecodeError;
+use crate::issue::Issue;
 use crate::path::Path;
 use crate::{codes, message_keys};
 use std::borrow::Cow;
@@ -82,7 +83,7 @@ impl<T, S> EnumOf<T, S> {
 impl<T: Clone, S: Decoder<Json, Output = String>> Decoder<Json> for EnumOf<T, S> {
     type Output = T;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<T, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<T, DecodeError> {
         let name = self.string.decode_at(input, path)?.to_ascii_lowercase();
         self.variants
             .iter()
@@ -153,7 +154,7 @@ impl<S> Literal<S> {
 impl<S: Decoder<Json, Output = String>> Decoder<Json> for Literal<S> {
     type Output = String;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<String, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<String, DecodeError> {
         let found = self.string.decode_at(input, path)?;
         if found == self.expected {
             Ok(found)
@@ -231,7 +232,7 @@ pub struct Discriminate<V> {
     allowed: Vec<String>,
 }
 
-fn not_allowed(path: &Path<'_>, tag_field: &str, allowed: &[String]) -> Issues {
+fn not_allowed(path: &Path<'_>, tag_field: &str, allowed: &[String]) -> DecodeError {
     Issue::at_path(&path.key(tag_field), codes::NOT_ALLOWED)
         .with_meta("allowed", allowed.to_vec())
         .into()
@@ -240,7 +241,7 @@ fn not_allowed(path: &Path<'_>, tag_field: &str, allowed: &[String]) -> Issues {
 impl<V: Variants> Decoder<Json> for Discriminate<V> {
     type Output = V::Output;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<V::Output, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<V::Output, DecodeError> {
         let at = path.key(&self.tag_field);
         let tag = match input.view() {
             View::Object(members) => {
@@ -302,7 +303,7 @@ pub struct DiscriminateBy<T, V> {
 impl<T: Decoder<Json, Output = String>, V: Variants> Decoder<Json> for DiscriminateBy<T, V> {
     type Output = V::Output;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<V::Output, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<V::Output, DecodeError> {
         let tag = self.tag.decode_at(input, path)?;
         self.variants
             .decode_variant(&tag, input, path)
@@ -346,7 +347,7 @@ pub trait Variants: sealed::Sealed {
         tag: &str,
         input: &Json,
         path: &Path<'_>,
-    ) -> Option<Result<Self::Output, Issues>>;
+    ) -> Option<Result<Self::Output, DecodeError>>;
 }
 
 impl<D> sealed::Sealed for Vec<Variant<D>> {}
@@ -363,7 +364,7 @@ impl<D: Decoder<Json>> Variants for Vec<Variant<D>> {
         tag: &str,
         input: &Json,
         path: &Path<'_>,
-    ) -> Option<Result<Self::Output, Issues>> {
+    ) -> Option<Result<Self::Output, DecodeError>> {
         self.iter()
             .find(|v| v.tag == tag)
             .map(|v| v.decoder.decode_at(input, path))
@@ -388,7 +389,7 @@ macro_rules! variants {
                 tag: &str,
                 input: &Json,
                 path: &Path<'_>,
-            ) -> Option<Result<Self::Output, Issues>> {
+            ) -> Option<Result<Self::Output, DecodeError>> {
                 if self.$first.tag == tag {
                     return Some(self.$first.decoder.decode_at(input, path));
                 }
@@ -425,8 +426,9 @@ mod tests {
         )
     }
 
-    fn first<T: std::fmt::Debug>(result: Result<T, Issues>) -> Issue {
-        result.unwrap_err().into_iter().next().unwrap()
+    fn first<T: std::fmt::Debug>(result: Result<T, DecodeError>) -> Issue {
+        let issues = result.unwrap_err().into_issues().unwrap();
+        issues.into_iter().next().unwrap()
     }
 
     #[test]
@@ -505,8 +507,7 @@ mod tests {
 
     #[test]
     fn literal_requires_the_exact_string() {
-        let issues = literal("v1").decode(&json!("v2")).unwrap_err();
-        let issue = issues.iter().next().unwrap();
+        let issue = first(literal("v1").decode(&json!("v2")));
         assert_eq!(issue.meta()["expected"], MetaValue::from("v1"));
         assert_eq!(issue.message(), "invalid value");
     }

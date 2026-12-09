@@ -1,5 +1,6 @@
 use crate::codes;
 use crate::decoder::Decoder;
+use crate::error::{DecodeError, Stopped};
 use crate::issue::{Issue, Issues};
 use crate::meta::MetaValue;
 use crate::path::Path;
@@ -11,6 +12,8 @@ use crate::path::Path;
 /// each alternative, a record of its index as `candidate` and its issues as `issues`. The issues
 /// are kept as issues, so their messages are written in whatever language the whole is.
 ///
+/// A run that stops in an alternative stays stopped: the alternatives after it are not tried.
+///
 /// ```
 /// use raoh::json::prelude::*;
 /// use raoh::one_of;
@@ -20,7 +23,8 @@ use crate::path::Path;
 ///
 /// let id = one_of((i64().map(Id::Number), string().map(Id::Text)));
 /// assert_eq!(id.decode(&json!("a1")).unwrap(), Id::Text("a1".into()));
-/// assert_eq!(id.decode(&json!(true)).unwrap_err().iter().next().unwrap().code(), "one_of_failed");
+/// let issues = id.decode(&json!(true)).unwrap_err().into_issues().unwrap();
+/// assert_eq!(issues.iter().next().unwrap().code(), "one_of_failed");
 /// ```
 pub fn one_of<A>(alternatives: A) -> OneOf<A> {
     OneOf(alternatives)
@@ -40,33 +44,53 @@ pub trait Alternatives<I: ?Sized>: sealed::Sealed<I> {
     /// What each alternative gives.
     type Output;
 
-    /// The first success, or every alternative's issues in order.
+    /// The first success, the `one_of_failed` issue of every alternative's issues in order, or
+    /// the stop of the run.
     #[doc(hidden)]
-    fn first_success(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, Vec<Issues>>;
+    fn first_success(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, DecodeError>;
 }
 
 impl<I: ?Sized, A: Alternatives<I>> Decoder<I> for OneOf<A> {
     type Output = A::Output;
 
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<A::Output, Issues> {
-        self.0.first_success(input, path).map_err(|failures| {
-            let candidates: Vec<MetaValue> = failures
-                .into_iter()
-                .enumerate()
-                .map(|(i, issues)| {
-                    [
-                        ("candidate", MetaValue::from(i)),
-                        ("issues", MetaValue::from(issues)),
-                    ]
-                    .into_iter()
-                    .collect()
-                })
-                .collect();
-            Issue::at_path(path, codes::ONE_OF_FAILED)
-                .with_meta("candidates", candidates)
-                .into()
-        })
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<A::Output, DecodeError> {
+        self.0.first_success(input, path)
     }
+}
+
+/// What one alternative's result means for the search: its value ends it, its issues are kept for
+/// the report and the search goes on, and a stop ends the run.
+fn try_alternative<T>(
+    result: Result<T, DecodeError>,
+    failures: &mut Vec<Issues>,
+) -> Result<Option<T>, Stopped> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(DecodeError::Issues(issues)) => {
+            failures.push(issues);
+            Ok(None)
+        }
+        Err(DecodeError::Stopped(stop)) => Err(stop),
+    }
+}
+
+/// The `one_of_failed` issue at `path`, listing each alternative's issues in order.
+fn none_succeeded(path: &Path<'_>, failures: Vec<Issues>) -> DecodeError {
+    let candidates: Vec<MetaValue> = failures
+        .into_iter()
+        .enumerate()
+        .map(|(i, issues)| {
+            [
+                ("candidate", MetaValue::from(i)),
+                ("issues", MetaValue::from(issues)),
+            ]
+            .into_iter()
+            .collect()
+        })
+        .collect();
+    Issue::at_path(path, codes::ONE_OF_FAILED)
+        .with_meta("candidates", candidates)
+        .into()
 }
 
 impl<I: ?Sized, D: Decoder<I>> sealed::Sealed<I> for Vec<D> {}
@@ -75,15 +99,14 @@ impl<I: ?Sized, D: Decoder<I>> sealed::Sealed<I> for Vec<D> {}
 impl<I: ?Sized, D: Decoder<I>> Alternatives<I> for Vec<D> {
     type Output = D::Output;
 
-    fn first_success(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, Vec<Issues>> {
+    fn first_success(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
         let mut failures = Vec::with_capacity(self.len());
         for decoder in self {
-            match decoder.decode_at(input, path) {
-                Ok(value) => return Ok(value),
-                Err(issues) => failures.push(issues),
+            if let Some(value) = try_alternative(decoder.decode_at(input, path), &mut failures)? {
+                return Ok(value);
             }
         }
-        Err(failures)
+        Err(none_succeeded(path, failures))
     }
 }
 
@@ -103,19 +126,21 @@ macro_rules! alternatives {
                 &self,
                 input: &I,
                 path: &Path<'_>,
-            ) -> Result<Self::Output, Vec<Issues>> {
+            ) -> Result<Self::Output, DecodeError> {
                 let mut failures = Vec::new();
-                match self.$first.decode_at(input, path) {
-                    Ok(value) => return Ok(value),
-                    Err(issues) => failures.push(issues),
+                if let Some(value) =
+                    try_alternative(self.$first.decode_at(input, path), &mut failures)?
+                {
+                    return Ok(value);
                 }
                 $(
-                    match self.$idx.decode_at(input, path) {
-                        Ok(value) => return Ok(value),
-                        Err(issues) => failures.push(issues),
+                    if let Some(value) =
+                        try_alternative(self.$idx.decode_at(input, path), &mut failures)?
+                    {
+                        return Ok(value);
                     }
                 )*
-                Err(failures)
+                Err(none_succeeded(path, failures))
             }
         }
     };

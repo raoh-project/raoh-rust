@@ -6,7 +6,11 @@
 //!
 //! [`Issue`]: crate::Issue
 
+use crate::error::Stopped;
 use std::fmt;
+
+/// The deepest a run goes into [`lazy`](crate::lazy) decoders.
+pub(crate) const LAZY_DEPTH_LIMIT: u32 = 128;
 
 /// One step below a parent: an object key or an array index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,40 +22,66 @@ pub enum Segment<'a> {
 }
 
 /// The position a decoder is reading at, as a list borrowed from the caller's stack.
+///
+/// The path a decoder is given also carries how many [`lazy`](crate::lazy) decoders the run is
+/// inside along the chain of calls that reached it. That count is state of the run, not part of
+/// the location: [`to_pointer`](Self::to_pointer) and the text a path is written as leave it out,
+/// so an [`Issue`](crate::Issue) or a [`Stopped`] keeps the location alone. A decoder that calls
+/// another as part of the same run passes the path it was given, or one made from it with
+/// [`key`](Self::key) or [`index`](Self::index); a decode from [`Path::ROOT`] starts a run of its
+/// own.
 #[derive(Clone, Copy, Debug)]
 pub struct Path<'a> {
     parent: Option<&'a Path<'a>>,
     segment: Option<Segment<'a>>,
+    /// How many `lazy` decoders the run is inside. Only the path a decoder is given has its count
+    /// read; that of a parent is read by nothing.
+    lazy_depth: u32,
 }
 
 impl Path<'static> {
-    /// The root of the input.
+    /// The root of the input, in a run that is inside no `lazy` decoder yet.
     pub const ROOT: Path<'static> = Path {
         parent: None,
         segment: None,
+        lazy_depth: 0,
     };
 }
 
 impl<'a> Path<'a> {
-    /// The path of the member `key` below this one.
+    /// The path of the member `key` below this one, in the same run.
     pub fn key<'b>(&'b self, key: &'b str) -> Path<'b> {
         Path {
             parent: Some(self),
             segment: Some(Segment::Key(key)),
+            lazy_depth: self.lazy_depth,
         }
     }
 
-    /// The path of the element at `index` below this one.
+    /// The path of the element at `index` below this one, in the same run.
     pub fn index(&self, index: usize) -> Path<'_> {
         Path {
             parent: Some(self),
             segment: Some(Segment::Index(index)),
+            lazy_depth: self.lazy_depth,
         }
     }
 
     /// Whether this is the root of the input.
     pub fn is_root(&self) -> bool {
         self.segment.is_none()
+    }
+
+    /// The path a `lazy` decoder hands the decoder inside it: this location, one `lazy` deeper in
+    /// the run, or the stop of the run when it is already as deep as a run goes.
+    pub(crate) fn enter_lazy(&self) -> Result<Path<'a>, Stopped> {
+        if self.lazy_depth >= LAZY_DEPTH_LIMIT {
+            return Err(Stopped::new(LAZY_DEPTH_LIMIT, self.to_pointer()));
+        }
+        Ok(Path {
+            lazy_depth: self.lazy_depth + 1,
+            ..*self
+        })
     }
 
     /// Copies this path out into an owned [`Pointer`].
@@ -198,6 +228,27 @@ mod tests {
         let path = Path::ROOT.key("");
         assert_eq!(path.to_string(), "/");
         assert_eq!(path.to_pointer().segments(), [""]);
+    }
+
+    #[test]
+    fn a_path_one_lazy_deeper_is_the_same_location() {
+        let items = Path::ROOT.key("items");
+        let first = items.index(0);
+        let inside = first.enter_lazy().unwrap();
+        assert_eq!(inside.to_pointer(), first.to_pointer());
+        assert_eq!(inside.to_string(), "/items/0");
+        assert_eq!(inside.key("a").to_string(), "/items/0/a");
+    }
+
+    #[test]
+    fn a_path_as_deep_as_the_limit_stops_at_its_location() {
+        let mut at = Path::ROOT.key("a");
+        for _ in 0..LAZY_DEPTH_LIMIT {
+            at = at.enter_lazy().unwrap();
+        }
+        let stop = at.enter_lazy().unwrap_err();
+        assert_eq!(stop.limit(), LAZY_DEPTH_LIMIT);
+        assert_eq!(stop.path().to_string(), "/a");
     }
 
     #[test]

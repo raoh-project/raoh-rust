@@ -75,7 +75,8 @@ fn user() -> impl Decoder<Json, Output = User> {
     .map(|(email, age)| User { email, age })
 }
 
-let issues = from_str(&user(), r#"{"email": "not an email", "age": 200}"#).unwrap_err();
+let error = from_str(&user(), r#"{"email": "not an email", "age": 200}"#).unwrap_err();
+let issues = error.into_issues().unwrap();
 assert_eq!(
     issues.to_json(),
     json!([
@@ -86,8 +87,11 @@ assert_eq!(
 );
 ```
 
-`Issues` implements `std::error::Error` and `serde::Serialize`, so it can be returned from a
-handler or written out as the response body as it is.
+A decode that gives no value gives a `DecodeError`: `DecodeError::Issues` for input that does
+not conform, or `DecodeError::Stopped` for a run that went deeper into `lazy` decoders than a run
+goes (see [Recursive structures](#recursive-structures)). `Issues` implements `std::error::Error`
+and `serde::Serialize`, so it can be returned from a handler or written out as the response body
+as it is.
 
 ## The model
 
@@ -96,8 +100,8 @@ handler or written out as the response body as it is.
 ```rust,ignore
 pub trait Decoder<I: ?Sized> {
     type Output;
-    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, Issues>;
-    fn decode(&self, input: &I) -> Result<Self::Output, Issues>;
+    fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, DecodeError>;
+    fn decode(&self, input: &I) -> Result<Self::Output, DecodeError>;
     // map, and_then, pipe, refine, with_default, recover, boxed
 }
 ```
@@ -160,7 +164,7 @@ use raoh::json::prelude::*;
 
 let point = object((field("x", i64()), field("y", i64()))).strict();
 
-let issues = point.decode(&json!({"x": "1", "y": 2, "z": 3})).unwrap_err();
+let issues = point.decode(&json!({"x": "1", "y": 2, "z": 3})).unwrap_err().into_issues().unwrap();
 let paths: Vec<String> = issues.iter().map(|i| i.path().to_string()).collect();
 assert_eq!(paths, ["/x", "/z"]);
 ```
@@ -192,7 +196,7 @@ let period = object((field("start", i64()), field("end", i64())))
     .and_then(|(start, end)| Period::new(start, end));
 let trip = object((field("period", period),));
 
-let issues = trip.decode(&json!({"period": {"start": 5, "end": 1}})).unwrap_err();
+let issues = trip.decode(&json!({"period": {"start": 5, "end": 1}})).unwrap_err().into_issues().unwrap();
 assert_eq!(issues.iter().next().unwrap().path().to_string(), "/period/end");
 ```
 
@@ -337,7 +341,7 @@ fn contact() -> impl Decoder<Json, Output = Contact> {
     )
 }
 
-let issues = contact().decode(&json!({"type": "fax"})).unwrap_err();
+let issues = contact().decode(&json!({"type": "fax"})).unwrap_err().into_issues().unwrap();
 let issue = issues.iter().next().unwrap();
 assert_eq!(issue.path().to_string(), "/type");
 assert_eq!(issue.meta()["allowed"].to_string(), "[email, phone]");
@@ -347,8 +351,8 @@ assert_eq!(issue.meta()["allowed"].to_string(), "[email, phone]");
 
 `with_default(v)` gives `v` when the input is missing or `null`, looked at before the decoder
 runs, and otherwise gives what the decoder gives: an object that is there but lacks a member is
-reported, not defaulted. `recover(v)` gives `v` whatever the problem was, and `recover_with(f)`
-what `f` makes of the issues.
+reported, not defaulted. `recover(v)` gives `v` whatever the issues were, and `recover_with(f)`
+what `f` makes of the issues. Neither replaces a stopped run, which has no issues.
 
 ## Recursive structures
 
@@ -377,6 +381,21 @@ let tree = category().decode(&json!({"name": "a", "children": [{"name": "b", "ch
 assert!(tree.is_ok());
 ```
 
+A run goes at most 128 `lazy` decoders deep along one chain of calls, as the Raoh Specification's
+`evaluation.md` fixes for every implementation; the depth one field, element or candidate reaches
+is not carried to the next. Input nested deeper, or a `lazy` that reaches itself without reading
+any input, stops the run before the decoder inside the 129th `lazy` is built or run, with
+`DecodeError::Stopped`, which names the limit and the path of the `lazy` it did not enter. A
+stopped run is not an issue: `recover` does not replace it, `one_of` does not try another
+candidate, and `object`, tuples, `list` and `dict` neither gather it nor go on. Nothing converts a
+`Stopped` into `Issues`.
+
+The count travels in the `Path` a decoder is given. A decoder you write passes that path, or one
+made from it with `key` or `index`, to the decoders it calls, and passes their stop on, as `?`
+does. A decode started from `Path::ROOT`, as `decode` is, begins a run of its own with its own
+limit; recursion across such runs is not counted and is yours to bound. The limit bounds recursion
+through `lazy`; it does not promise that every decoder fits on the stack.
+
 ## Messages in other languages
 
 `Messages::english()` and `Messages::japanese()` hold the catalogues of the Raoh Specification,
@@ -395,7 +414,7 @@ written.
 use raoh::json::prelude::*;
 use raoh::Messages;
 
-let issues = string().min_length(3).decode(&json!("ab")).unwrap_err();
+let issues = string().min_length(3).decode(&json!("ab")).unwrap_err().into_issues().unwrap();
 assert_eq!(issues.flatten_with(Messages::japanese())[""], ["3文字以上で入力してください"]);
 
 let ours = Messages::english().with_overrides([("too_short", "{min} characters or more")]);
@@ -460,7 +479,8 @@ The specification does not cover the API. Where this crate's API differs from Ra
 - Combining is done with tuples and `object`, not `combine`. There is no `nested`, because a
   member is handed to its decoder as a `Value` already.
 - `flatMap` is `and_then`, and there are no `Result`, `Ok` or `Err` types of its own: decoding
-  gives `std::result::Result<T, Issues>`.
+  gives `std::result::Result<T, DecodeError>`, and a stopped run is `DecodeError::Stopped`, a
+  value like the issues rather than an exception.
 - There is no domain construction guard (`raoh-gsh`). Private fields and module privacy stop a
   domain value from being built anywhere but its own module.
 
