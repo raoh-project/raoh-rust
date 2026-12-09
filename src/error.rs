@@ -132,7 +132,8 @@ impl Stopped {
 }
 
 /// Says the limit and where the run stopped, as [`limit`](Stopped::limit) and
-/// [`path`](Stopped::path) do.
+/// [`path`](Stopped::path) do. The path is written as an [`Issue`](crate::Issue) writes one: a
+/// control character or a line separator in a member name as an escape, and a backslash as two.
 impl fmt::Display for Stopped {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -140,11 +141,7 @@ impl fmt::Display for Stopped {
             "a run would go deeper than {} lazy decoders at ",
             self.inner.limit
         )?;
-        if self.inner.path.is_root() {
-            f.write_str("the root")
-        } else {
-            self.inner.path.fmt(f)
-        }
+        self.inner.path.fmt_for_log(f, "the root")
     }
 }
 

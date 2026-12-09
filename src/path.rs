@@ -182,19 +182,60 @@ impl<S: Into<String>> FromIterator<S> for Pointer {
     }
 }
 
-impl fmt::Display for Pointer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Pointer {
+    /// Writes this pointer for a line of a log: `root` at the root, and elsewhere as `Display`
+    /// writes it, with the escapes of [`write_for_log`], so that no member name can make one line
+    /// read as two. Every text of this crate that names a path for a person writes it with this.
+    pub(crate) fn fmt_for_log(&self, f: &mut fmt::Formatter<'_>, root: &str) -> fmt::Result {
+        if self.is_root() {
+            return f.write_str(root);
+        }
+        self.write_with(f, write_char_for_log)
+    }
+
+    fn write_with(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        write_char: fn(&mut fmt::Formatter<'_>, char) -> fmt::Result,
+    ) -> fmt::Result {
         for segment in &self.segments {
             f.write_str("/")?;
             for c in segment.chars() {
                 match c {
                     '~' => f.write_str("~0")?,
                     '/' => f.write_str("~1")?,
-                    c => fmt::Write::write_char(f, c)?,
+                    c => write_char(f, c)?,
                 }
             }
         }
         Ok(())
+    }
+}
+
+impl fmt::Display for Pointer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_with(f, |f, c| fmt::Write::write_char(f, c))
+    }
+}
+
+/// Writes `text` for a line of a log, where it can hold text from the input: a backslash as two,
+/// a tab, line feed or carriage return as `\t`, `\n` or `\r`, and any other control character
+/// (general category Cc, DEL and C1 included) or a line or paragraph separator (U+2028, U+2029)
+/// as `\u{…}` with its code point in hexadecimal. No input can make one line read as two.
+pub(crate) fn write_for_log(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+    text.chars().try_for_each(|c| write_char_for_log(f, c))
+}
+
+fn write_char_for_log(f: &mut fmt::Formatter<'_>, c: char) -> fmt::Result {
+    match c {
+        '\\' => f.write_str("\\\\"),
+        '\t' => f.write_str("\\t"),
+        '\n' => f.write_str("\\n"),
+        '\r' => f.write_str("\\r"),
+        c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => {
+            write!(f, "\\u{{{:x}}}", u32::from(c))
+        }
+        c => fmt::Write::write_char(f, c),
     }
 }
 

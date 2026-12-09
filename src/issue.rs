@@ -2,7 +2,7 @@
 
 use crate::message::{MessageResolver, Messages};
 use crate::meta::MetaValue;
-use crate::path::{Path, Pointer};
+use crate::path::{Path, Pointer, write_for_log};
 use indexmap::IndexMap;
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 use serde_json::{Map, Value};
@@ -170,13 +170,15 @@ impl Issue {
     }
 }
 
+/// The path, or `(root)`, and the English message, for a log. Both may hold text from the input,
+/// such as the name of an unknown member, so they are written with the escapes of a log line: a
+/// control character or a line separator as an escape and a backslash as two. No input can make
+/// one issue read as two in what [`Issues`] writes, a line for each.
 impl fmt::Display for Issue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.inner.path.is_root() {
-            write!(f, "(root): {}", self.message())
-        } else {
-            write!(f, "{}: {}", self.inner.path, self.message())
-        }
+        self.inner.path.fmt_for_log(f, "(root)")?;
+        f.write_str(": ")?;
+        write_for_log(f, &self.message())
     }
 }
 
@@ -356,6 +358,21 @@ mod tests {
         let issue = Issue::new(codes::REQUIRED).at(at("id"));
         let user = Path::ROOT.key("user");
         assert_eq!(issue.rebase(&user).path().to_string(), "/user/id");
+    }
+
+    #[test]
+    fn issues_are_written_a_line_each_that_no_input_can_split() {
+        let issues: Issues = vec![
+            Issue::new(codes::REQUIRED),
+            Issue::new(codes::UNKNOWN_FIELD)
+                .at(at("a\nb\\c"))
+                .with_message("x\r\n/d: forged\u{2028}\u{7f}"),
+        ]
+        .into();
+        assert_eq!(
+            issues.to_string(),
+            "(root): is required\n/a\\nb\\\\c: x\\r\\n/d: forged\\u{2028}\\u{7f}"
+        );
     }
 
     #[test]

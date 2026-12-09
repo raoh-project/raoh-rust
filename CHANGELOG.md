@@ -20,6 +20,11 @@
 - `Path` carries how many `lazy` decoders the run is inside. Its pointer and its text leave the
   count out, so an `Issue` or a `Stopped` keeps the location alone. A decode from `Path::ROOT`
   is a run of its own.
+- The text an `Issue`, `Issues` or `Stopped` displays writes its path and message for a log: a
+  backslash as two, a tab, line feed or carriage return as `\t`, `\n` or `\r`, and any other
+  control character or a line or paragraph separator as `\u{…}`. A member name or a message from
+  the input could make one issue display as two lines, or forge another. `Pointer`'s own text is
+  unchanged.
 
 ### Fixed
 

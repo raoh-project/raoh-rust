@@ -83,23 +83,34 @@ fn as_told(runs: &Cell<usize>) -> impl Decoder<Json, Output = ()> + '_ {
 fn a_tree_as_deep_as_the_limit_is_decoded_and_one_level_deeper_stops_without_building_the_lazy_it_did_not_enter()
  {
     let built = Arc::new(AtomicUsize::new(0));
-    assert_eq!(
-        tree(Arc::clone(&built)).decode(&chain(LIMIT)),
-        Ok(LIMIT + 1)
-    );
-
-    let built = Arc::new(AtomicUsize::new(0));
-    let stop = stop(tree(Arc::clone(&built)).decode(&chain(LIMIT + 1)));
+    let decoder = tree(Arc::clone(&built));
+    let stop = stop(decoder.decode(&chain(LIMIT + 1)));
     assert_eq!(stop.limit() as usize, LIMIT);
     assert_eq!(stop.path(), &lazy_at(LIMIT + 1));
     // One decoder for each `lazy` entered, and none for the one the run did not enter.
     assert_eq!(built.load(Ordering::Relaxed), LIMIT);
+
+    // The run that stopped leaves nothing behind for the next.
+    assert_eq!(decoder.decode(&chain(LIMIT)), Ok(LIMIT + 1));
 }
 
 #[test]
 fn a_lazy_that_is_its_own_decoder_stops() {
     let stop = stop(stops().decode(&json!(null)));
     assert!(stop.path().is_root());
+    assert_eq!(
+        stop.to_string(),
+        "a run would go deeper than 128 lazy decoders at the root"
+    );
+
+    // The message writes a member name for a log; the path keeps it as it is.
+    let name = "a\nb\\c\u{7f}\u{2028}";
+    let stop = self::stop(dict(stops()).decode(&json!({ name: null })));
+    assert_eq!(stop.path(), &[name].into_iter().collect::<Pointer>());
+    assert_eq!(
+        stop.to_string(),
+        "a run would go deeper than 128 lazy decoders at /a\\nb\\\\c\\u{7f}\\u{2028}"
+    );
 }
 
 #[test]
