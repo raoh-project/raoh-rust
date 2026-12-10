@@ -241,7 +241,7 @@ impl Hash for MetaValue {
 ///
 /// use raoh::json::prelude::*;
 /// let colors = enum_of([("red", Color::Red), ("green", Color::Green)]).list().unique();
-/// let issues = colors.decode(&json!(["red", "RED"])).unwrap_err();
+/// let issues = colors.decode(&json!(["red", "RED"])).unwrap_err().into_issues().unwrap();
 /// assert_eq!(issues.iter().next().unwrap().message(), "must not contain duplicates: [red]");
 /// ```
 #[macro_export]

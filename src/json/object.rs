@@ -2,6 +2,7 @@ use super::{Json, View};
 use super::{missing, type_mismatch};
 use crate::codes;
 use crate::decoder::Decoder;
+use crate::error::{DecodeError, gather};
 use crate::issue::{Issue, Issues};
 use crate::path::Path;
 use crate::presence::Presence;
@@ -24,17 +25,20 @@ mod sealed {
 /// field hands the input to its decoder as it is. So `object` reports nothing of its own:
 /// everything it reports comes from a field.
 ///
+/// A run that stops in a field stays stopped: the fields after it are not read.
+///
 /// A field is not a decoder on its own, so it is only ever read through an object.
 ///
 /// ```
 /// use raoh::json::prelude::*;
 ///
 /// let point = object((field("x", i64()), field("y", i64()))).strict();
-/// let issues = point.decode(&json!({"x": 1, "y": "2", "z": 3})).unwrap_err();
+/// let error = point.decode(&json!({"x": 1, "y": "2", "z": 3})).unwrap_err();
+/// let issues = error.into_issues().unwrap();
 /// let codes: Vec<&str> = issues.iter().map(|i| i.code()).collect();
 /// assert_eq!(codes, ["type_mismatch", "unknown_field"]);
 ///
-/// let issues = point.decode(&json!("not an object")).unwrap_err();
+/// let issues = point.decode(&json!("not an object")).unwrap_err().into_issues().unwrap();
 /// let paths: Vec<String> = issues.iter().map(|i| i.path().to_string()).collect();
 /// assert_eq!(paths, ["/x", "/y"]);
 ///
@@ -52,7 +56,7 @@ pub struct Object<F>(F);
 impl<F: FieldSet> Decoder<Json> for Object<F> {
     type Output = F::Output;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<F::Output, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<F::Output, DecodeError> {
         self.0.decode_fields(input, path)
     }
 }
@@ -90,7 +94,7 @@ pub struct Strict<F> {
 impl<F: FieldSet> Decoder<Json> for Strict<F> {
     type Output = F::Output;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<F::Output, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<F::Output, DecodeError> {
         let result = self.fields.decode_fields(input, path);
         reject_unknown(result, input, path, &self.known)
     }
@@ -112,7 +116,8 @@ impl<F: FieldSet> Decoder<Json> for Strict<F> {
 /// let square = object((field("side", i64()),)).map(|(side,)| side * side);
 /// let shape = strict(discriminate("kind", (variant("square", square),)), ["kind", "side"]);
 /// assert_eq!(shape.decode(&json!({"kind": "square", "side": 3})).unwrap(), 9);
-/// let issues = shape.decode(&json!({"kind": "square", "side": 3, "w": 1})).unwrap_err();
+/// let error = shape.decode(&json!({"kind": "square", "side": 3, "w": 1})).unwrap_err();
+/// let issues = error.into_issues().unwrap();
 /// assert_eq!(issues.iter().next().unwrap().path().to_string(), "/w");
 /// ```
 pub fn strict<D, S: Into<String>>(
@@ -135,30 +140,32 @@ pub struct StrictMembers<D> {
 impl<D: Decoder<Json>> Decoder<Json> for StrictMembers<D> {
     type Output = D::Output;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<D::Output, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<D::Output, DecodeError> {
         let result = self.inner.decode_at(input, path);
         reject_unknown(result, input, path, &self.known)
     }
 }
 
 /// `result`, followed by `unknown_field` for every member of an object `input` that is not in
-/// `known` and that `result` has not already reported unknown.
+/// `known` and that `result` has not already reported unknown. A stop is given as it is, before
+/// anything of `input` is read.
 ///
 /// Each member is looked up in `known` and among the members `result` reported, both sets built
 /// once, so the time this takes grows with the number of members and of issues, not with their
 /// product.
 fn reject_unknown<T>(
-    result: Result<T, Issues>,
+    result: Result<T, DecodeError>,
     input: &Json,
     path: &Path<'_>,
     known: &HashSet<String>,
-) -> Result<T, Issues> {
-    let View::Object(members) = input.view() else {
-        return result;
-    };
+) -> Result<T, DecodeError> {
     let reported = match &result {
         Ok(_) => HashSet::new(),
-        Err(issues) => reported_unknown(issues, path),
+        Err(DecodeError::Issues(issues)) => reported_unknown(issues, path),
+        Err(DecodeError::Stopped(_)) => return result,
+    };
+    let View::Object(members) = input.view() else {
+        return result;
     };
     let mut unknown = Issues::new();
     members.each(&mut |name, _| {
@@ -172,11 +179,12 @@ fn reject_unknown<T>(
     });
     match result {
         Ok(value) if unknown.is_empty() => Ok(value),
-        Ok(_) => Err(unknown),
-        Err(mut issues) => {
+        Ok(_) => Err(unknown.into()),
+        Err(DecodeError::Issues(mut issues)) => {
             issues.merge(unknown);
-            Err(issues)
+            Err(issues.into())
         }
+        Err(stop) => Err(stop),
     }
 }
 
@@ -207,7 +215,7 @@ pub trait FieldSet: sealed::Sealed {
 
     /// Reads the fields from `input`, found at `path`.
     #[doc(hidden)]
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, Issues>;
+    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, DecodeError>;
 
     /// Adds the name of every member the fields read to `names`, and says whether that is all
     /// they read: false when one is flat and reads the whole input.
@@ -249,7 +257,7 @@ impl<O> sealed::Sealed for BoxFieldSet<O> {}
 impl<O> FieldSet for BoxFieldSet<O> {
     type Output = O;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<O, Issues> {
+    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<O, DecodeError> {
         (**self).decode_fields(input, path)
     }
 
@@ -270,7 +278,7 @@ impl<F, G> sealed::Sealed for MapFields<F, G> {}
 impl<F: FieldSet, G: Fn(F::Output) -> U, U> FieldSet for MapFields<F, G> {
     type Output = U;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<U, Issues> {
+    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<U, DecodeError> {
         self.fields.decode_fields(input, path).map(&self.f)
     }
 
@@ -279,25 +287,25 @@ impl<F: FieldSet, G: Fn(F::Output) -> U, U> FieldSet for MapFields<F, G> {
     }
 }
 
-/// Every field set of the `Vec`, read in order, giving their values in order.
+/// Every field set of the `Vec`, read in order, giving their values in order. A stop ends the
+/// run there: the field sets after it are not read.
 impl<F> sealed::Sealed for Vec<F> {}
 
 impl<F: FieldSet> FieldSet for Vec<F> {
     type Output = Vec<F::Output>;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, Issues> {
+    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
         let mut values = Vec::with_capacity(self.len());
         let mut issues = Issues::new();
         for fields in self {
-            match fields.decode_fields(input, path) {
-                Ok(value) => values.push(value),
-                Err(found) => issues.merge(found),
+            if let Some(value) = gather(&mut issues, fields.decode_fields(input, path))? {
+                values.push(value);
             }
         }
         if issues.is_empty() {
             Ok(values)
         } else {
-            Err(issues)
+            Err(issues.into())
         }
     }
 
@@ -331,7 +339,7 @@ impl<D> sealed::Sealed for Field<D> {}
 impl<D: Decoder<Json>> FieldSet for Field<D> {
     type Output = D::Output;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<D::Output, Issues> {
+    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<D::Output, DecodeError> {
         let at = path.key(&self.name);
         match input.view() {
             View::Object(members) => {
@@ -372,7 +380,7 @@ impl<D> sealed::Sealed for OptionalField<D> {}
 impl<D: Decoder<Json>> FieldSet for OptionalField<D> {
     type Output = Option<D::Output>;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, Issues> {
+    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
         let View::Object(members) = input.view() else {
             return Ok(None);
         };
@@ -410,7 +418,7 @@ impl<D> sealed::Sealed for PresenceField<D> {}
 impl<D: Decoder<Json>> FieldSet for PresenceField<D> {
     type Output = Presence<D::Output>;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, Issues> {
+    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
         let View::Object(members) = input.view() else {
             return Ok(Presence::Absent);
         };
@@ -457,7 +465,7 @@ impl<D> sealed::Sealed for Flat<D> {}
 impl<D: Decoder<Json>> FieldSet for Flat<D> {
     type Output = D::Output;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<D::Output, Issues> {
+    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<D::Output, DecodeError> {
         self.0.decode_at(input, path)
     }
 
@@ -466,7 +474,8 @@ impl<D: Decoder<Json>> FieldSet for Flat<D> {
     }
 }
 
-/// Reads every field of the tuple and keeps every issue, in the order the fields are written.
+/// Reads every field of the tuple and keeps every issue, in the order the fields are written. A
+/// stop ends the run there: the fields after it are not read.
 macro_rules! tuple_field_set {
     ($($T:ident $v:ident $idx:tt),+) => {
         impl<$($T: FieldSet),+> sealed::Sealed for ($($T,)+) {}
@@ -478,20 +487,14 @@ macro_rules! tuple_field_set {
                 &self,
                 input: &Json,
                 path: &Path<'_>,
-            ) -> Result<Self::Output, Issues> {
+            ) -> Result<Self::Output, DecodeError> {
                 let mut issues = Issues::new();
                 $(
-                    let $v = match self.$idx.decode_fields(input, path) {
-                        Ok(value) => Some(value),
-                        Err(found) => {
-                            issues.merge(found);
-                            None
-                        }
-                    };
+                    let $v = gather(&mut issues, self.$idx.decode_fields(input, path))?;
                 )+
                 match ($($v,)+) {
                     ($(Some($v),)+) => Ok(($($v,)+)),
-                    _ => Err(issues),
+                    _ => Err(issues.into()),
                 }
             }
 
@@ -510,6 +513,7 @@ for_tuples!(tuple_field_set);
 mod tests {
     use super::*;
     use crate::MetaValue;
+    use crate::error::UnwrapIssues;
     use crate::json::{JsonDecoderExt, i64, string};
     use serde_json::Value;
     use serde_json::json;
@@ -522,7 +526,7 @@ mod tests {
     fn a_missing_field_is_required_at_its_path() {
         let issues = object((field("name", string()),))
             .decode(&json!({}))
-            .unwrap_err();
+            .unwrap_issues();
         let issue = issues.iter().next().unwrap();
         assert_eq!(issue.code(), "required");
         assert_eq!(issue.path().to_string(), "/name");
@@ -531,13 +535,13 @@ mod tests {
     #[test]
     fn each_required_field_reports_a_non_object_at_its_own_path() {
         let decoder = object((field("a", i64()), field("b", i64())));
-        let issues = decoder.decode(&json!([1])).unwrap_err();
+        let issues = decoder.decode(&json!([1])).unwrap_issues();
         assert_eq!(paths(&issues), ["/a", "/b"]);
         let issue = issues.iter().next().unwrap();
         assert_eq!(issue.code(), "type_mismatch");
         assert_eq!(issue.meta()["expected"], MetaValue::from("object"));
         assert_eq!(issue.meta()["actual"], MetaValue::from("array"));
-        let issues = decoder.decode(&Value::Null).unwrap_err();
+        let issues = decoder.decode(&Value::Null).unwrap_issues();
         assert_eq!(
             issues.iter().next().unwrap().meta()["actual"],
             MetaValue::from("null")
@@ -547,7 +551,7 @@ mod tests {
     #[test]
     fn a_missing_object_is_reported_as_missing_by_its_fields() {
         let decoder = object((field("a", object((field("b", i64()),))),));
-        let issues = decoder.decode(&json!({})).unwrap_err();
+        let issues = decoder.decode(&json!({})).unwrap_issues();
         let issue = issues.iter().next().unwrap();
         assert_eq!(issue.path().to_string(), "/a/b");
         assert_eq!(issue.meta()["actual"], MetaValue::from("missing"));
@@ -577,14 +581,14 @@ mod tests {
         let decoder = object((field("items", item.list()),));
         let issues = decoder
             .decode(&json!({"items": [{"name": "a"}, {}]}))
-            .unwrap_err();
+            .unwrap_issues();
         assert_eq!(paths(&issues), ["/items/1/name"]);
     }
 
     #[test]
     fn keys_holding_slash_and_tilde_are_escaped() {
         let decoder = object((field("a/b", i64()), field("", i64())));
-        let issues = decoder.decode(&json!({})).unwrap_err();
+        let issues = decoder.decode(&json!({})).unwrap_issues();
         assert_eq!(paths(&issues), ["/a~1b", "/"]);
     }
 
@@ -592,7 +596,7 @@ mod tests {
     fn optional_field_gives_none_when_missing_and_requires_non_null() {
         let decoder = object((optional_field("nick", string()),));
         assert_eq!(decoder.decode(&json!({})).unwrap(), (None,));
-        let issues = decoder.decode(&json!({"nick": null})).unwrap_err();
+        let issues = decoder.decode(&json!({"nick": null})).unwrap_issues();
         assert_eq!(issues.iter().next().unwrap().code(), "required");
     }
 
@@ -614,7 +618,7 @@ mod tests {
     fn flat_fields_report_at_the_position_they_are_written() {
         let contact = object((field("email", string()), field("phone", string())));
         let decoder = object((flat(contact), field("id", i64())));
-        let issues = decoder.decode(&json!({"id": "x"})).unwrap_err();
+        let issues = decoder.decode(&json!({"id": "x"})).unwrap_issues();
         assert_eq!(paths(&issues), ["/email", "/phone", "/id"]);
     }
 
@@ -623,7 +627,7 @@ mod tests {
         let decoder = object((field("a", i64()),)).strict();
         let issues = decoder
             .decode(&json!({"a": "x", "b": 2, "c": 3}))
-            .unwrap_err();
+            .unwrap_issues();
         assert_eq!(paths(&issues), ["/a", "/b", "/c"]);
         assert_eq!(
             issues.iter().nth(1).unwrap().meta()["field"],
@@ -635,11 +639,11 @@ mod tests {
     fn nested_strict_decoders_report_a_member_once() {
         let inner = strict(object((field("a", i64()),)), ["a"]);
         let outer = strict(inner, ["a"]);
-        let issues = outer.decode(&json!({"a": 1, "b": 2})).unwrap_err();
+        let issues = outer.decode(&json!({"a": 1, "b": 2})).unwrap_issues();
         assert_eq!(paths(&issues), ["/b"]);
         let widest = strict(strict(object((field("a", i64()),)), ["a"]), ["a", "b"]);
         assert_eq!(
-            paths(&widest.decode(&json!({"a": 1, "b": 2})).unwrap_err()),
+            paths(&widest.decode(&json!({"a": 1, "b": 2})).unwrap_issues()),
             ["/b"]
         );
     }
@@ -647,7 +651,7 @@ mod tests {
     #[test]
     fn an_issue_of_another_kind_does_not_count_as_reported() {
         let decoder = strict(object((field("b", i64()),)), ["a"]);
-        let issues = decoder.decode(&json!({"b": "x"})).unwrap_err();
+        let issues = decoder.decode(&json!({"b": "x"})).unwrap_issues();
         let codes: Vec<&str> = issues.iter().map(|i| i.code()).collect();
         assert_eq!(codes, ["type_mismatch", "unknown_field"]);
     }
@@ -672,7 +676,7 @@ mod tests {
             ["x".to_owned(), String::new()]
         );
         assert_eq!(
-            paths(&decoder.decode(&json!({"a": "x", "c": 1})).unwrap_err()),
+            paths(&decoder.decode(&json!({"a": "x", "c": 1})).unwrap_issues()),
             ["/c"]
         );
     }

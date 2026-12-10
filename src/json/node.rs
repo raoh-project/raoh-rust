@@ -4,6 +4,7 @@ use super::input::{Elements, Input, Json, Members, Number, View, is_number, numb
 use crate::issue::Issue;
 use crate::{codes, message_keys};
 use arrayvec::ArrayString;
+use std::ops::ControlFlow;
 use std::str::FromStr;
 
 /// A JSON value as the Raoh Specification's input model has it: every number keeps its lexeme,
@@ -199,10 +200,11 @@ impl Members for JsonObject {
         JsonObject::get(self, name).map(|v| v as &Json)
     }
 
-    fn each(&self, visit: &mut dyn FnMut(&str, &Json)) {
+    fn try_each(&self, visit: &mut dyn FnMut(&str, &Json) -> ControlFlow<()>) -> ControlFlow<()> {
         for (name, value) in &self.members {
-            visit(name, value);
+            visit(name, value)?;
         }
+        ControlFlow::Continue(())
     }
 }
 

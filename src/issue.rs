@@ -2,7 +2,7 @@
 
 use crate::message::{MessageResolver, Messages};
 use crate::meta::MetaValue;
-use crate::path::{Path, Pointer};
+use crate::path::{Path, Pointer, write_for_log};
 use indexmap::IndexMap;
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 use serde_json::{Map, Value};
@@ -170,13 +170,15 @@ impl Issue {
     }
 }
 
+/// The path, or `(root)`, and the English message, for a log. Both may hold text from the input,
+/// such as the name of an unknown member, so they are written with the escapes of a log line: a
+/// control character or a line separator as an escape and a backslash as two. No input can make
+/// one issue read as two in what [`Issues`] writes, a line for each.
 impl fmt::Display for Issue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.inner.path.is_root() {
-            write!(f, "(root): {}", self.message())
-        } else {
-            write!(f, "{}: {}", self.inner.path, self.message())
-        }
+        self.inner.path.fmt_for_log(f, "(root)")?;
+        f.write_str(": ")?;
+        write_for_log(f, &self.message())
     }
 }
 
@@ -356,6 +358,53 @@ mod tests {
         let issue = Issue::new(codes::REQUIRED).at(at("id"));
         let user = Path::ROOT.key("user");
         assert_eq!(issue.rebase(&user).path().to_string(), "/user/id");
+    }
+
+    #[test]
+    fn issues_are_written_a_line_each_as_the_specification_writes_them() {
+        // Every character the specification's table escapes, as the table writes it.
+        let (mut held, mut written) = (String::from("\\"), String::from("\\\\"));
+        let escaped = [
+            '\u{0}'..='\u{1f}',
+            '\u{7f}'..='\u{9f}',
+            '\u{61c}'..='\u{61c}',
+            '\u{200e}'..='\u{200f}',
+            '\u{2028}'..='\u{202e}',
+            '\u{2066}'..='\u{2069}',
+        ];
+        for c in escaped.into_iter().flatten() {
+            held.push(c);
+            match c {
+                '\t' => written.push_str("\\t"),
+                '\n' => written.push_str("\\n"),
+                '\r' => written.push_str("\\r"),
+                c => written.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
+            }
+        }
+        // The characters just outside each range, and one outside the BMP, are written as they are.
+        let kept = "\u{20}\u{7e}\u{a0}\u{61b}\u{61d}\u{200d}\u{2010}\u{2027}\u{202f}\u{2065}\u{206a}\u{1f600}";
+        let (name, message) = (format!("a: {held}{kept}"), format!("m: {held}{kept}"));
+        let issues: Issues = vec![
+            Issue::new(codes::UNKNOWN_FIELD)
+                .at(at(&name))
+                .with_message(message.clone()),
+            Issue::new(codes::REQUIRED).at(at("")),
+            Issue::new(codes::REQUIRED),
+        ]
+        .into();
+        // A colon in a path is escaped, so the first colon of a line ends the path; U+007E is the
+        // JSON Pointer's ~0.
+        let kept_in_path = kept.replace('~', "~0");
+        assert_eq!(
+            issues.to_string(),
+            format!(
+                "/a\\u{{3a}} {written}{kept_in_path}: m: {written}{kept}\n/: is required\n(root): is required"
+            )
+        );
+        // Writing the line leaves the issue as it was.
+        let first = &issues.as_slice()[0];
+        assert_eq!(first.message(), message);
+        assert_eq!(first.path(), &at(&name));
     }
 
     #[test]

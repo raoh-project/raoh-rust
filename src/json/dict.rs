@@ -3,14 +3,17 @@ use super::steps::Steps;
 use super::unexpected;
 use super::{Json, View};
 use crate::decoder::Decoder;
+use crate::error::{DecodeError, gather};
 use crate::issue::Issues;
 use crate::path::Path;
 use indexmap::IndexMap;
+use std::ops::ControlFlow;
 
 /// A decoder of a JSON object used as a map, whose every member `value` reads.
 ///
 /// Missing or `null` is `required`; any other type is `type_mismatch`. The issues of every member
-/// are reported, each under its key. Constraints on the size of the map run once every member has
+/// are reported, each under its key. A run that stops in a member stays stopped: the members after
+/// it are not decoded. Constraints on the size of the map run once every member has
 /// decoded, in the order they are written, and the first to fail is the one reported.
 ///
 /// The map keeps the members in the order of the input: that of the text for a
@@ -57,24 +60,36 @@ impl<D: Decoder<Json> + std::fmt::Debug> std::fmt::Debug for Dict<D> {
 impl<D: Decoder<Json>> Decoder<Json> for Dict<D> {
     type Output = IndexMap<String, D::Output>;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
         let View::Object(members) = input.view() else {
-            return Err(self.steps.base_issue(unexpected(path, "object", input)));
+            return Err(self
+                .steps
+                .base_issue(unexpected(path, "object", input))
+                .into());
         };
         let mut values = IndexMap::with_capacity(members.len());
         let mut issues = Issues::new();
-        members.each(
-            &mut |key, member| match self.value.decode_at(member, &path.key(key)) {
-                Ok(value) => {
+        let mut stopped = None;
+        let _ = members.try_each(&mut |key, member| {
+            match gather(&mut issues, self.value.decode_at(member, &path.key(key))) {
+                Ok(Some(value)) => {
                     values.insert(key.to_owned(), value);
                 }
-                Err(found) => issues.merge(found),
-            },
-        );
-        if !issues.is_empty() {
-            return Err(issues);
+                Ok(None) => {}
+                Err(stop) => {
+                    stopped = Some(stop);
+                    return ControlFlow::Break(());
+                }
+            }
+            ControlFlow::Continue(())
+        });
+        if let Some(stop) = stopped {
+            return Err(stop.into());
         }
-        self.steps.run(values, path)
+        if !issues.is_empty() {
+            return Err(issues.into());
+        }
+        Ok(self.steps.run(values, path)?)
     }
 }
 
@@ -143,7 +158,8 @@ mod tests {
 
     #[test]
     fn size_constraints_count_members() {
-        let issues = dict(i64()).size(2).decode(&json!({"a": 1})).unwrap_err();
+        let error = dict(i64()).size(2).decode(&json!({"a": 1})).unwrap_err();
+        let issues = error.into_issues().unwrap();
         let issue = issues.iter().next().unwrap();
         assert_eq!(issue.code(), "invalid_size");
         assert_eq!(issue.message(), "must have exactly 2 elements");

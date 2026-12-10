@@ -1,13 +1,13 @@
 use raoh::json::prelude::*;
 use raoh::json::FieldSet;
-use raoh::{Issues, Path};
+use raoh::{DecodeError, Path};
 
 struct Anything;
 
 impl FieldSet for Anything {
     type Output = ();
 
-    fn decode_fields(&self, _: &Json, _: &Path<'_>) -> Result<(), Issues> {
+    fn decode_fields(&self, _: &Json, _: &Path<'_>) -> Result<(), DecodeError> {
         Ok(())
     }
 

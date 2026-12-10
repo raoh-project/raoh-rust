@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### Changed
+
+- A run goes at most 128 `lazy` decoders deep along one chain of calls, as the Raoh
+  Specification's `evaluation.md` fixes. A run that would enter the 129th stops there, before
+  that `lazy` builds or runs its decoder, and reports the limit and the path of the `lazy` it did
+  not enter. A stop is not an issue: `recover` and `recover_with` do not replace it, `one_of` does
+  not try another candidate, and tuples, `object`, `strict`, `list` and `dict` neither gather it
+  nor go on. Input nested deeper than that, or a `lazy` that reaches itself without reading any
+  input, ran until the stack overflowed.
+- A decode gives `Result<T, DecodeError>` instead of `Result<T, Issues>`. `DecodeError` is
+  `Issues(Issues)` or `Stopped(Stopped)`; `into_issues`, `issues` and `stopped` take it apart, and
+  `From<Issues>` and `From<Issue>` build one. No conversion goes from a `Stopped` to `Issues`. A
+  `Decoder` of your own returns `DecodeError` from `decode_at`, a function given to `decoder_fn`
+  returns it too, and both pass on the stop of a decoder they call, as `?` does. The function
+  given to `and_then` still returns its own error, `E: Into<Issues>`.
+- `Members` goes over the members with `try_each`, whose visitor gives `ControlFlow::Break` to end
+  the walk, and an implementation of `Members` writes `try_each` instead of `each`; `each` is
+  provided from it. A run that stops in the middle of a `dict` reads no member after the one it
+  stopped at, and a strict decoder whose run stopped does not look at the input: `dict` went on
+  over every member of the object without decoding them, and `strict` looked at the input before
+  it passed the stop on.
+- `Path` carries how many `lazy` decoders the run is inside. Its pointer and its text leave the
+  count out, so an `Issue` or a `Stopped` keeps the location alone. A decode from `Path::ROOT`
+  is a run of its own.
+- The text an `Issue`, `Issues` or `Stopped` displays writes its path and message for a log, as
+  the Raoh Specification's "Issues in a log" does: a backslash as two, a tab, line feed or
+  carriage return as `\t`, `\n` or `\r`, and any other control character, a line or paragraph
+  separator, or a character that overrides the bidirectional order (such as U+202E) as `\u{…}`;
+  a path also writes a colon as `\u{3a}`, so the first colon of a line ends its path. A member
+  name or a message from the input could make one issue display as two lines, forge another, or
+  move the boundary between the path and the message. `Pointer`'s own text is unchanged.
+
 ### Fixed
 
 - `Messages::from_properties` gives an error for a `\u` escape that leaves half a surrogate pair,

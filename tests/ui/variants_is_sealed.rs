@@ -1,6 +1,6 @@
 use raoh::json::prelude::*;
 use raoh::json::Variants;
-use raoh::{Issues, Path};
+use raoh::{DecodeError, Path};
 
 struct Anything;
 
@@ -11,7 +11,7 @@ impl Variants for Anything {
         vec![]
     }
 
-    fn decode_variant(&self, _: &str, _: &Json, _: &Path<'_>) -> Option<Result<(), Issues>> {
+    fn decode_variant(&self, _: &str, _: &Json, _: &Path<'_>) -> Option<Result<(), DecodeError>> {
         None
     }
 }

@@ -3,6 +3,7 @@ use super::unexpected;
 use super::{Json, View};
 use crate::combinator::Map;
 use crate::decoder::Decoder;
+use crate::error::{DecodeError, gather};
 use crate::issue::{Issue, Issues};
 use crate::meta::MetaValue;
 use crate::path::Path;
@@ -24,7 +25,8 @@ pub trait JsonDecoderExt: Decoder<Json> + Sized {
     /// A decoder of a JSON array whose every element this decoder reads.
     ///
     /// Missing or `null` is `required`; any other type is `type_mismatch`. The issues of every
-    /// element are reported, each under its index.
+    /// element are reported, each under its index. A run that stops in an element stays stopped:
+    /// the elements after it are not read.
     fn list(self) -> ListDecoder<Self> {
         ListDecoder {
             element: self,
@@ -42,7 +44,7 @@ pub struct Nullable<D>(D);
 impl<D: Decoder<Json>> Decoder<Json> for Nullable<D> {
     type Output = Option<D::Output>;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
         if matches!(input.view(), View::Null) {
             Ok(None)
         } else {
@@ -84,22 +86,25 @@ impl<D: Decoder<Json> + std::fmt::Debug> std::fmt::Debug for ListDecoder<D> {
 impl<D: Decoder<Json>> Decoder<Json> for ListDecoder<D> {
     type Output = Vec<D::Output>;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
         let View::Array(items) = input.view() else {
-            return Err(self.steps.base_issue(unexpected(path, "array", input)));
+            return Err(self
+                .steps
+                .base_issue(unexpected(path, "array", input))
+                .into());
         };
         let mut values = Vec::with_capacity(items.len());
         let mut issues = Issues::new();
         for (i, item) in items.iter().enumerate() {
-            match self.element.decode_at(item, &path.index(i)) {
-                Ok(value) => values.push(value),
-                Err(found) => issues.merge(found),
+            if let Some(value) = gather(&mut issues, self.element.decode_at(item, &path.index(i)))?
+            {
+                values.push(value);
             }
         }
         if !issues.is_empty() {
-            return Err(issues);
+            return Err(issues.into());
         }
-        self.steps.run(values, path)
+        Ok(self.steps.run(values, path)?)
     }
 }
 
@@ -276,21 +281,24 @@ mod tests {
     use serde_json::Value;
     use serde_json::json;
 
-    fn first<T: std::fmt::Debug>(result: Result<T, Issues>) -> Issue {
-        result.unwrap_err().into_iter().next().unwrap()
+    fn first<T: std::fmt::Debug>(result: Result<T, DecodeError>) -> Issue {
+        issues(result).into_iter().next().unwrap()
+    }
+
+    fn issues<T: std::fmt::Debug>(result: Result<T, DecodeError>) -> Issues {
+        result.unwrap_err().into_issues().unwrap()
     }
 
     #[test]
     fn nullable_accepts_null_but_not_missing() {
         let decoder = string().nullable();
         assert_eq!(decoder.decode(&Value::Null).unwrap(), None);
-        let issues = decoder.decode(missing()).unwrap_err();
-        assert_eq!(issues.iter().next().unwrap().code(), "required");
+        assert_eq!(first(decoder.decode(missing())).code(), "required");
     }
 
     #[test]
     fn every_element_issue_is_reported_under_its_index() {
-        let issues = i64().list().decode(&json!([1, "a", 3, true])).unwrap_err();
+        let issues = issues(i64().list().decode(&json!([1, "a", 3, true])));
         let paths: Vec<String> = issues.iter().map(|i| i.path().to_string()).collect();
         assert_eq!(paths, ["/1", "/3"]);
     }
@@ -334,9 +342,8 @@ mod tests {
 
     #[test]
     fn non_empty_uses_its_own_message_key() {
-        let issues = i64().list().non_empty().decode(&json!([])).unwrap_err();
         assert_eq!(
-            issues.iter().next().unwrap().message_key(),
+            first(i64().list().non_empty().decode(&json!([]))).message_key(),
             "too_small.nonempty"
         );
     }

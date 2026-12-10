@@ -8,6 +8,7 @@ mod json;
 mod value;
 
 use bind::{Binder, Catalog};
+use raoh::DecodeError;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -203,7 +204,9 @@ fn run_case(
         let (decoder, ty) = binder.decoder(&case["decoder"])?;
         Ok(match decoder.decode(input) {
             Ok(v) => json!({ "ok": value::observe(&ty, &v)? }),
-            Err(issues) => json!({ "issues": value::write_issues(&issues) }),
+            Err(DecodeError::Issues(issues)) => json!({ "issues": value::write_issues(&issues) }),
+            // No form of the decoder language reaches `lazy`, so a stop says the runner is wrong.
+            Err(DecodeError::Stopped(stop)) => return Err(stop.to_string()),
         })
     }));
     if !binder.used.iter().all(|f| bound.contains(f)) {

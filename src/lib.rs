@@ -27,10 +27,15 @@
 //!     .map(|(email, age)| User { email, age })
 //! }
 //!
-//! let issues = user().decode(&json!({"email": "nope", "age": 200})).unwrap_err();
+//! let error = user().decode(&json!({"email": "nope", "age": 200})).unwrap_err();
+//! let issues = error.into_issues().unwrap();
 //! let paths: Vec<String> = issues.iter().map(|i| i.path().to_string()).collect();
 //! assert_eq!(paths, ["/email", "/age"]);
 //! ```
+//!
+//! A decode gives a [`DecodeError`] when it gives no value: the [`Issues`] of an input that does
+//! not conform, or, for a run that went deeper into [`lazy`] decoders than a run goes, a
+//! [`Stopped`], which is not an issue.
 //!
 //! Independent parts are combined with a tuple, which reports the issues of every part;
 //! [`Decoder::and_then`] checks what depends on several parts together, once they have all been
@@ -53,6 +58,7 @@ mod tuples;
 pub mod combinator;
 mod decoder;
 pub mod encode;
+mod error;
 mod issue;
 pub mod json;
 mod message;
@@ -65,6 +71,7 @@ mod vocabulary;
 
 pub use combinator::{lazy, one_of};
 pub use decoder::{BoxDecoder, Decoder, FnDecoder, Nullish, decoder_fn};
+pub use error::{DecodeError, Stopped};
 pub use issue::{Issue, Issues};
 pub use message::{MessageResolver, Messages, PropertiesError};
 pub use meta::MetaValue;

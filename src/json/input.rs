@@ -3,6 +3,7 @@
 use crate::decoder::Nullish;
 use serde_json::Value;
 use std::borrow::Cow;
+use std::ops::ControlFlow;
 
 /// A value of the Raoh Specification's input model: what a JSON text denotes, with every number
 /// keeping its lexeme.
@@ -103,11 +104,13 @@ impl<'a> dyn Elements + 'a {
 ///
 /// # Laws
 ///
-/// `each` hands every member to its visitor once, `len` of them, with no name twice, in the same
-/// order every time it is called. `get` gives the value `each` hands with that name, and nothing
-/// for a name `each` does not hand. Field decoders find members with `get`, and `dict` and the
-/// strict decoders go over them with `each`, so a value one sees and the other does not is
-/// decoded by one and reported unknown, or left out, by the other.
+/// `try_each` hands the members to its visitor in the same order every time it is called, each
+/// once, `len` of them, with no name twice, and hands none after the visitor gives
+/// [`ControlFlow::Break`]. `get` gives the value `try_each` hands with that name, and nothing for
+/// a name it does not hand. Field decoders find members with `get`, and `dict` and the strict
+/// decoders go over them with `try_each`, so a value one sees and the other does not is decoded
+/// by one and reported unknown, or left out, by the other. A run that stops in the middle of a
+/// `dict` reads no member after the one it stopped at.
 pub trait Members {
     /// How many there are.
     fn len(&self) -> usize;
@@ -120,8 +123,17 @@ pub trait Members {
     /// The value of the member `name`.
     fn get(&self, name: &str) -> Option<&Json>;
 
+    /// Hands the members to `visit` in the order of the object, until it gives
+    /// [`ControlFlow::Break`], and gives `Break` then and `Continue` when it handed them all.
+    fn try_each(&self, visit: &mut dyn FnMut(&str, &Json) -> ControlFlow<()>) -> ControlFlow<()>;
+
     /// Hands every member to `visit`, in the order of the object.
-    fn each(&self, visit: &mut dyn FnMut(&str, &Json));
+    fn each(&self, visit: &mut dyn FnMut(&str, &Json)) {
+        let _ = self.try_each(&mut |name, value| {
+            visit(name, value);
+            ControlFlow::Continue(())
+        });
+    }
 }
 
 /// A number of the input model: its lexeme, such as `-0`, `1.50` or `1e400`.
@@ -300,10 +312,11 @@ impl Members for serde_json::Map<String, Value> {
         serde_json::Map::get(self, name).map(|v| v as &Json)
     }
 
-    fn each(&self, visit: &mut dyn FnMut(&str, &Json)) {
+    fn try_each(&self, visit: &mut dyn FnMut(&str, &Json) -> ControlFlow<()>) -> ControlFlow<()> {
         for (name, value) in self {
-            visit(name, value);
+            visit(name, value)?;
         }
+        ControlFlow::Continue(())
     }
 }
 
@@ -353,6 +366,17 @@ mod tests {
                 });
                 assert_eq!(seen, again, "each hands the members in another order");
                 assert_eq!(seen.len(), a.len());
+                let mut handed = 0;
+                let flow = a.try_each(&mut |_, _| {
+                    handed += 1;
+                    ControlFlow::Break(())
+                });
+                assert_eq!(
+                    handed,
+                    a.len().min(1),
+                    "try_each hands a member after a Break"
+                );
+                assert_eq!(flow.is_break(), !a.is_empty());
                 let mut names: Vec<&str> = seen.iter().map(|(n, _)| n.as_str()).collect();
                 names.sort_unstable();
                 names.dedup();

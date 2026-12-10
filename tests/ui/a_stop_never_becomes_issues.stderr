@@ -1,0 +1,31 @@
+error[E0277]: the trait bound `raoh::Issues: From<DecodeError>` is not satisfied
+ --> tests/ui/a_stop_never_becomes_issues.rs:4:11
+  |
+4 |     error.into()
+  |           ^^^^ the trait `From<DecodeError>` is not implemented for `raoh::Issues`
+  |
+help: the following other types implement trait `From<T>`
+ --> src/issue.rs
+  |
+  | impl From<Issue> for Issues {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `raoh::Issues` implements `From<Issue>`
+...
+  | impl From<Vec<Issue>> for Issues {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `raoh::Issues` implements `From<Vec<Issue>>`
+  = note: required for `DecodeError` to implement `Into<raoh::Issues>`
+
+error[E0277]: the trait bound `raoh::Issues: From<raoh::Stopped>` is not satisfied
+ --> tests/ui/a_stop_never_becomes_issues.rs:8:10
+  |
+8 |     stop.into()
+  |          ^^^^ the trait `From<raoh::Stopped>` is not implemented for `raoh::Issues`
+  |
+help: the following other types implement trait `From<T>`
+ --> src/issue.rs
+  |
+  | impl From<Issue> for Issues {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `raoh::Issues` implements `From<Issue>`
+...
+  | impl From<Vec<Issue>> for Issues {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `raoh::Issues` implements `From<Vec<Issue>>`
+  = note: required for `raoh::Stopped` to implement `Into<raoh::Issues>`

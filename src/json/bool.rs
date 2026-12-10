@@ -5,7 +5,8 @@ use super::unexpected;
 use super::{Json, View};
 use crate::codes;
 use crate::decoder::Decoder;
-use crate::issue::{Issue, Issues};
+use crate::error::DecodeError;
+use crate::issue::Issue;
 use crate::path::Path;
 
 /// A decoder of a boolean: a JSON boolean, or with [`StringDecoder::to_bool`], a string.
@@ -39,7 +40,7 @@ impl BoolDecoder {
 impl Decoder<Json> for BoolDecoder {
     type Output = bool;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<bool, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<bool, DecodeError> {
         let found = match &self.source {
             Source::Json => match input.view() {
                 View::Bool(b) => Ok(b),
@@ -53,7 +54,7 @@ impl Decoder<Json> for BoolDecoder {
             }
         };
         let value = found.map_err(|issue| self.steps.base_issue(issue))?;
-        self.steps.run(value, path)
+        Ok(self.steps.run(value, path)?)
     }
 }
 

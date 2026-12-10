@@ -4,7 +4,8 @@ use super::string::StringDecoder;
 use super::text::{Integral, Source, read_integer};
 use super::{View, required};
 use crate::decoder::Decoder;
-use crate::issue::{Issue, Issues};
+use crate::error::DecodeError;
+use crate::issue::Issue;
 use crate::meta::MetaValue;
 use crate::path::Path;
 use crate::value::float::{Float, float_order, float_same};
@@ -146,7 +147,7 @@ fn numeric_range(path: &Path<'_>, name: &'static str) -> Issue {
 impl<T: Integer> Decoder<Json> for IntDecoder<T> {
     type Output = T;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<T, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<T, DecodeError> {
         let found = match &self.source {
             Source::Json => match input.view() {
                 View::Number(n) => match n.integral() {
@@ -171,7 +172,7 @@ impl<T: Integer> Decoder<Json> for IntDecoder<T> {
             }
         };
         let value = found.map_err(|issue| self.steps.base_issue(issue))?;
-        self.steps.run(value, path)
+        Ok(self.steps.run(value, path)?)
     }
 }
 
@@ -357,7 +358,7 @@ pub fn f64() -> F64Decoder {
 impl<F: Float> Decoder<Json> for FloatDecoder<F> {
     type Output = F;
 
-    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<F, Issues> {
+    fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<F, DecodeError> {
         let found = match input.view() {
             View::Number(n) => match F::from_number(&n) {
                 Some(v) if !v.infinite() => Ok(v),
@@ -367,7 +368,7 @@ impl<F: Float> Decoder<Json> for FloatDecoder<F> {
             view => Err(expected(path, F::EXPECTED).with_meta("actual", view.kind())),
         };
         let value = found.map_err(|issue| self.steps.base_issue(issue))?;
-        self.steps.run(value, path)
+        Ok(self.steps.run(value, path)?)
     }
 }
 
@@ -498,10 +499,11 @@ impl<F: Float> FloatDecoder<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::UnwrapIssues;
     use serde_json::json;
 
-    fn first(result: Result<impl std::fmt::Debug, Issues>) -> Issue {
-        result.unwrap_err().into_iter().next().unwrap()
+    fn first(result: Result<impl std::fmt::Debug, DecodeError>) -> Issue {
+        result.unwrap_issues().into_iter().next().unwrap()
     }
 
     fn number(text: &str) -> crate::json::Node {
