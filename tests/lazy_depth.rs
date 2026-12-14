@@ -2,7 +2,7 @@
 //! Specification's `evaluation.md` asks an implementation to test it.
 
 use raoh::json::prelude::*;
-use raoh::json::{Field, Input, Members, View};
+use raoh::json::{Elements, Field, Input, Members, View};
 use raoh::{DecodeError, Path, Pointer, Stopped, decoder_fn};
 use std::cell::Cell;
 use std::ops::ControlFlow;
@@ -170,30 +170,55 @@ fn the_depth_one_child_or_candidate_reaches_is_not_carried_to_the_next() {
     assert_eq!(candidates.decode(&chain(LIMIT)), Ok(LIMIT + 1));
 }
 
-/// A `lazy` entered as deep as a run goes, through itself, whose decoder at the bottom decodes a
-/// tree as deep as the limit allows with `decode`, from the root.
-static DECODES_FROM_THE_ROOT_AT_THE_LIMIT: LazyLock<BoxDecoder<Json, usize>> =
-    LazyLock::new(|| {
-        let entered = Arc::new(AtomicUsize::new(0));
-        lazy(move || {
-            let entered = Arc::clone(&entered);
-            decoder_fn(move |input: &Json, path: &Path<'_>| {
-                if entered.fetch_add(1, Ordering::Relaxed) + 1 < LIMIT {
-                    DECODES_FROM_THE_ROOT_AT_THE_LIMIT.decode_at(input, path)
-                } else {
-                    tree(Arc::default()).decode(&chain(LIMIT))
-                }
-            })
+/// A `lazy` entered as deep as a run goes, through a `lazy` of its own kind, whose decoder at the
+/// bottom decodes a tree as deep as the limit allows with `decode`, from the root. `entered`
+/// counts the `lazy` decoders the run has entered.
+fn decodes_from_the_root_at_the_limit(entered: Arc<AtomicUsize>) -> BoxDecoder<Json, usize> {
+    lazy(move || {
+        let entered = Arc::clone(&entered);
+        decoder_fn(move |input: &Json, path: &Path<'_>| {
+            if entered.fetch_add(1, Ordering::Relaxed) + 1 < LIMIT {
+                decodes_from_the_root_at_the_limit(Arc::clone(&entered)).decode_at(input, path)
+            } else {
+                tree(Arc::default()).decode(&chain(LIMIT))
+            }
         })
-        .boxed()
-    });
+    })
+    .boxed()
+}
 
 #[test]
 fn a_decode_from_the_root_inside_a_run_is_a_run_of_its_own() {
-    assert_eq!(
-        DECODES_FROM_THE_ROOT_AT_THE_LIMIT.decode(&json!(null)),
-        Ok(LIMIT + 1)
-    );
+    let decoder = decodes_from_the_root_at_the_limit(Arc::default());
+    assert_eq!(decoder.decode(&json!(null)), Ok(LIMIT + 1));
+}
+
+/// An array whose one element is itself: input nested with no end.
+struct Endless;
+
+impl Input for Endless {
+    fn view(&self) -> View<'_> {
+        View::Array(self)
+    }
+}
+
+impl Elements for Endless {
+    fn len(&self) -> usize {
+        1
+    }
+
+    fn get(&self, index: usize) -> Option<&Json> {
+        (index == 0).then_some(self as &Json)
+    }
+}
+
+#[test]
+fn input_nested_with_no_end_stops_the_run_rather_than_overflowing_the_stack() {
+    fn nested() -> BoxDecoder<Json, usize> {
+        lazy(nested).list().map(|inner| inner.len()).boxed()
+    }
+    let stop = stop(nested().decode(&Endless));
+    assert_eq!(stop.path(), &(0..=LIMIT).map(|_| "0").collect::<Pointer>());
 }
 
 #[test]
