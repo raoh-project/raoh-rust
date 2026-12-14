@@ -302,37 +302,92 @@ mod tests {
             .collect()
     }
 
+    /// Everything a decode shows: the value, or each issue's code, message key, path, meta and
+    /// custom message. Comparing the whole of it leaves no part of the result unchecked.
+    type Outcome<T> = Result<
+        T,
+        Vec<(
+            String,
+            String,
+            String,
+            Vec<(String, MetaValue)>,
+            Option<String>,
+        )>,
+    >;
+
+    fn outcome<T>(result: Result<T, DecodeError>) -> Outcome<T> {
+        result.map_err(|e| {
+            e.into_issues()
+                .unwrap()
+                .iter()
+                .map(|i| {
+                    (
+                        i.code().to_owned(),
+                        i.message_key().to_owned(),
+                        i.path().to_string(),
+                        i.meta()
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect(),
+                        i.custom_message().map(str::to_owned),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    /// The outcome of a list constraint at the root: `items` when there is no evidence, and
+    /// otherwise one issue of `code` with `meta`.
+    fn expected_outcome(
+        items: Vec<i64>,
+        failed: bool,
+        code: &str,
+        meta: Vec<(&str, MetaValue)>,
+    ) -> Outcome<Vec<i64>> {
+        if !failed {
+            return Ok(items);
+        }
+        let mut meta: Vec<(String, MetaValue)> =
+            meta.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        meta.sort_by(|a, b| a.0.cmp(&b.0));
+        Err(vec![(
+            code.to_owned(),
+            code.to_owned(),
+            String::new(),
+            meta,
+            None,
+        )])
+    }
+
     proptest::proptest! {
         #[test]
-        fn unique_fails_exactly_when_there_are_duplicates_and_lists_them(
+        fn unique_gives_the_list_or_one_issue_listing_the_duplicates(
             items in proptest::collection::vec(-4i64..4, 0..12),
         ) {
-            let expected = reference_duplicates(&items);
-            match i64().list().unique().decode(&json!(items)) {
-                Ok(_) => proptest::prop_assert!(expected.is_empty()),
-                Err(e) => {
-                    let issue = e.into_issues().unwrap().into_iter().next().unwrap();
-                    proptest::prop_assert!(!expected.is_empty());
-                    proptest::prop_assert_eq!(&issue.meta()["duplicates"], &MetaValue::from(expected));
-                }
-            }
+            let duplicates = reference_duplicates(&items);
+            let expected = expected_outcome(
+                items.clone(),
+                !duplicates.is_empty(),
+                codes::DUPLICATE_ELEMENT,
+                vec![("duplicates", MetaValue::from(duplicates))],
+            );
+            proptest::prop_assert_eq!(outcome(i64().list().unique().decode(&json!(items))), expected);
         }
 
         #[test]
-        fn contains_all_fails_exactly_when_something_is_missing_and_lists_it(
+        fn contains_all_gives_the_list_or_one_issue_listing_what_is_missing(
             items in proptest::collection::vec(-4i64..4, 0..8),
             wanted in proptest::collection::vec(-4i64..4, 1..6),
         ) {
-            let expected = reference_missing(&items, &wanted);
-            match i64().list().contains_all(wanted.clone()).decode(&json!(items)) {
-                Ok(_) => proptest::prop_assert!(expected.is_empty()),
-                Err(e) => {
-                    let issue = e.into_issues().unwrap().into_iter().next().unwrap();
-                    proptest::prop_assert!(!expected.is_empty());
-                    proptest::prop_assert_eq!(&issue.meta()["missing"], &MetaValue::from(expected));
-                    proptest::prop_assert_eq!(&issue.meta()["expected"], &MetaValue::from(wanted));
-                }
-            }
+            let missing = reference_missing(&items, &wanted);
+            let expected = expected_outcome(
+                items.clone(),
+                !missing.is_empty(),
+                codes::MISSING_ELEMENTS,
+                vec![("expected", MetaValue::from(wanted.clone())), ("missing", MetaValue::from(missing))],
+            );
+            let decoder = i64().list().contains_all(wanted);
+            proptest::prop_assert_eq!(outcome(decoder.decode(&json!(items))), expected);
         }
     }
 

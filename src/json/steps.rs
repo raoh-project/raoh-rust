@@ -6,8 +6,8 @@ type Transform<T> = Arc<dyn Fn(T) -> T + Send + Sync>;
 type Check<T> = Arc<dyn Fn(&T) -> Option<Issue> + Send + Sync>;
 
 /// One thing a built-in decoder does to its value: change it, which cannot fail, or check it,
-/// which can and may carry a custom message. A check reads the value and gives the issue it
-/// finds, if any; it cannot change the value.
+/// which can and may carry a custom message. A check borrows the value rather than replacing it,
+/// and gives the issue it finds, if any.
 enum Step<T> {
     Transform(Transform<T>),
     Constraint {
@@ -68,11 +68,12 @@ impl<T> Steps<T> {
         self.steps.push(Step::Transform(Arc::new(f)));
     }
 
-    /// Adds a constraint: `check` gives the issue it finds in the value, or `None`. The issue is
-    /// moved to the path the value was read at.
+    /// Adds a constraint that gives the issue it finds in the value, if any. Giving an issue is
+    /// what makes the constraint fail, and the issue is moved to the path the value was read at.
     ///
-    /// A constraint finds its violation in one computation: whether the value fails and what the
-    /// issue says about it come from the same result, so the two cannot disagree.
+    /// The type does not tie what the issue says to why it was given: a check can still compute
+    /// its evidence twice, or give an issue whose evidence it did not use. Compute the violation
+    /// once, decide by it, and put that same result in the issue.
     pub(crate) fn constraint(
         &mut self,
         check: impl Fn(&T) -> Option<Issue> + Send + Sync + 'static,

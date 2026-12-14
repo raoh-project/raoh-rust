@@ -9,6 +9,7 @@
 
 use raoh::json::BoxFieldSet;
 use raoh::json::FieldSet;
+use raoh::json::StringDecoder;
 use raoh::json::prelude::*;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -124,6 +125,40 @@ fn grows_with_the_input<I>(name: &str, n: usize, build: impl Fn(usize) -> I, run
     assert!(ratio < 24.0, "{name}: {a:?} for {n}, {b:?} for {}", 8 * n);
 }
 
+/// [`grows_with_the_input`] on both paths of a constraint: inputs it passes and inputs it fails.
+/// A failing input is where a constraint builds its evidence, so a cost that grows there and
+/// nowhere else is only seen by measuring it. Each input is checked to take the path it is
+/// built for, so that the test cannot measure the other path without saying so.
+fn both_paths_grow_with_the_input<I>(
+    name: &str,
+    n: usize,
+    passing: impl Fn(usize) -> I,
+    failing: impl Fn(usize) -> I,
+    decode: impl Fn(&I) -> bool,
+) {
+    let measure = |path: &str, build: &dyn Fn(usize) -> I, passes: bool| {
+        let label = format!("{name}, {path}");
+        grows_with_the_input(
+            &label,
+            n,
+            |n| {
+                let input = build(n);
+                assert_eq!(
+                    decode(&input),
+                    passes,
+                    "{label}: the input for {n} takes the other path"
+                );
+                input
+            },
+            |input| {
+                std::hint::black_box(decode(input));
+            },
+        );
+    };
+    measure("passing", &passing, true);
+    measure("failing", &failing, false);
+}
+
 fn members(n: usize) -> Value {
     let text = format!(
         "{{{}}}",
@@ -181,37 +216,109 @@ fn objects_read_from_text_take_time_in_their_members() {
 }
 
 #[test]
-fn decimals_take_time_in_their_digits() {
-    let digits = |n: usize| -> Value { serde_json::from_str(&"7".repeat(n)).unwrap() };
+fn decimal_constraints_take_time_in_their_digits() {
+    let number = |text: String| -> Value { serde_json::from_str(&text).unwrap() };
     let multiple = decimal().multiple_of("3".parse().unwrap());
-    grows_with_the_input("multipleOf", 20_000, digits, |input| {
-        let _ = multiple.decode(input);
-    });
+    both_paths_grow_with_the_input(
+        "multipleOf",
+        20_000,
+        |n| number("3".repeat(n)),
+        |n| number(format!("1{}", "0".repeat(n - 1))),
+        |input| multiple.decode(input).is_ok(),
+    );
     let bounded = decimal()
         .min("1".parse().unwrap())
         .max("1e100000000".parse().unwrap());
-    grows_with_the_input("min and max", 20_000, digits, |input| {
-        let _ = bounded.decode(input);
-    });
+    both_paths_grow_with_the_input(
+        "min and max",
+        20_000,
+        |n| number("7".repeat(n)),
+        |n| number(format!("-{}", "7".repeat(n))),
+        |input| bounded.decode(input).is_ok(),
+    );
+    let scaled = decimal().scale(2);
+    both_paths_grow_with_the_input(
+        "scale",
+        20_000,
+        |n| number(format!("{}.25", "7".repeat(n))),
+        |n| number(format!("0.{}", "7".repeat(n))),
+        |input| scaled.decode(input).is_ok(),
+    );
+}
+
+#[test]
+fn string_constraints_take_time_in_the_characters() {
+    let text = |n: usize| -> Value { Value::String("あ".repeat(n)) };
+    let with = |decoder: StringDecoder, n: usize| (decoder, text(n));
+    let decode = |(decoder, input): &(StringDecoder, Value)| decoder.decode(input).is_ok();
+    both_paths_grow_with_the_input(
+        "minLength",
+        20_000,
+        |n| with(string().min_length(n), n),
+        |n| with(string().min_length(n + 1), n),
+        decode,
+    );
+    both_paths_grow_with_the_input(
+        "maxLength",
+        20_000,
+        |n| with(string().max_length(n), n),
+        |n| with(string().max_length(n - 1), n),
+        decode,
+    );
+    both_paths_grow_with_the_input(
+        "length",
+        20_000,
+        |n| with(string().length(n), n),
+        |n| with(string().length(n + 1), n),
+        decode,
+    );
+    let non_blank = string().non_blank();
+    both_paths_grow_with_the_input(
+        "nonBlank",
+        20_000,
+        |n| Value::String(format!("{}a", " ".repeat(n))),
+        |n| Value::String(" ".repeat(n)),
+        |input| non_blank.decode(input).is_ok(),
+    );
 }
 
 #[test]
 fn list_constraints_take_time_in_the_elements() {
     let ints = |n: usize| numbers(n, |i| i.to_string());
     let unique = i64().list().unique();
-    grows_with_the_input("unique", 5000, ints, |input| {
-        let _ = unique.decode(input);
-    });
+    // A late duplicate, and every element repeated, which gives the most evidence.
+    both_paths_grow_with_the_input(
+        "unique, one late duplicate",
+        2000,
+        ints,
+        |n| {
+            numbers(n, |i| {
+                if i == n - 1 {
+                    "0".to_owned()
+                } else {
+                    i.to_string()
+                }
+            })
+        },
+        |input| unique.decode(input).is_ok(),
+    );
+    both_paths_grow_with_the_input(
+        "unique, every element repeated",
+        2000,
+        ints,
+        |n| numbers(n, |i| (i / 2).to_string()),
+        |input| unique.decode(input).is_ok(),
+    );
     let set = f64().list().to_set();
     grows_with_the_input("to_set", 5000, ints, |input| {
         let _ = set.decode(input);
     });
-    grows_with_the_input(
+    // Every wanted element missing gives the most evidence.
+    both_paths_grow_with_the_input(
         "contains_all",
-        5000,
-        |n| ((0..n as i64).collect::<Vec<_>>(), ints(n)),
-        |(wanted, input)| {
-            let _ = i64().list().contains_all(wanted.clone()).decode(input);
-        },
+        2000,
+        |n| (i64().list().contains_all(0..n as i64), ints(n)),
+        |n| (i64().list().contains_all(n as i64..2 * n as i64), ints(n)),
+        |(decoder, input)| decoder.decode(input).is_ok(),
     );
 }
