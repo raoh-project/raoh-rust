@@ -80,6 +80,11 @@ impl View<'_> {
 /// # Laws
 ///
 /// `get` gives an element for every index below `len`, and nothing from `len` on.
+///
+/// An array of the input model is a sequence of values with no gaps in it, so an index below `len`
+/// with no element is not something a decoder can read or report: a decoder that reads the array
+/// panics there, naming the index. It does not pass over it, which would read every later element
+/// at the index before its own.
 pub trait Elements {
     /// How many there are.
     fn len(&self) -> usize;
@@ -94,9 +99,28 @@ pub trait Elements {
 }
 
 impl<'a> dyn Elements + 'a {
-    /// The elements in order.
+    /// The elements in order, the `n`th the one `get` gives at `n`.
+    ///
+    /// # Panics
+    ///
+    /// On reaching an index below `len` at which `get` gives nothing.
     pub fn iter(&self) -> impl Iterator<Item = &Json> + '_ {
-        (0..self.len()).filter_map(|i| self.get(i))
+        (0..self.len()).map(|index| self.element(index))
+    }
+
+    /// The element at `index`, which is below `len`.
+    ///
+    /// # Panics
+    ///
+    /// When `get` gives nothing at `index`, which the laws of [`Elements`] rule out.
+    pub(crate) fn element(&self, index: usize) -> &Json {
+        match self.get(index) {
+            Some(element) => element,
+            None => panic!(
+                "Elements::get gave nothing at index {index}, below len {}",
+                self.len()
+            ),
+        }
     }
 }
 

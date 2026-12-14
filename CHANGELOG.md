@@ -36,6 +36,10 @@
 
 ### Fixed
 
+- A `list` over an `Elements` whose `get` gives nothing at an index below `len` panics there,
+  naming the index, and so does `iter`. They passed over that index, so every later element was
+  decoded at the index before its own and its issues named the wrong element, and the list came
+  out shorter than the array with nothing reported. A list reads each element at its own index.
 - `Messages::from_properties` gives an error for a `\u` escape that leaves half a surrogate pair,
   in a key or a template. It wrote U+FFFD in its place, another sentence than the one written,
   and two keys that differed only there became one. It also refuses a `\u` followed by a sign,
