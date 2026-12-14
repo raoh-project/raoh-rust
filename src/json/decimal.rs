@@ -94,9 +94,8 @@ impl DecimalDecoder {
         key: &'static str,
         bounds: Vec<(&'static str, Decimal)>,
     ) -> Self {
-        self.steps.require(
-            move |v| ok(v.numeric_cmp(&against)),
-            move |v| {
+        self.steps.constraint(move |v| {
+            (!ok(v.numeric_cmp(&against))).then(|| {
                 bounds
                     .iter()
                     .fold(
@@ -104,8 +103,8 @@ impl DecimalDecoder {
                         |issue, (name, bound)| issue.with_meta(*name, bound.clone()),
                     )
                     .with_meta("actual", v.clone())
-            },
-        );
+            })
+        });
         self
     }
 
@@ -140,19 +139,16 @@ impl DecimalDecoder {
     /// `actual`.
     pub fn range(mut self, range: RangeInclusive<Decimal>) -> Self {
         let (min, max) = range.into_inner();
-        self.steps.require(
-            {
-                let (min, max) = (min.clone(), max.clone());
-                move |v| v.numeric_cmp(&min).is_ge() && v.numeric_cmp(&max).is_le()
-            },
-            move |v| {
+        self.steps.constraint(move |v| {
+            let within = v.numeric_cmp(&min).is_ge() && v.numeric_cmp(&max).is_le();
+            (!within).then(|| {
                 Issue::new(codes::OUT_OF_RANGE)
                     .with_message_key(message_keys::OUT_OF_RANGE_RANGE)
                     .with_meta("min", min.clone())
                     .with_meta("max", max.clone())
                     .with_meta("actual", v.clone())
-            },
-        );
+            })
+        });
         self
     }
 
@@ -203,29 +199,27 @@ impl DecimalDecoder {
     /// When `divisor` is zero.
     pub fn multiple_of(mut self, divisor: Decimal) -> Self {
         assert!(!divisor.is_zero(), "divisor must not be zero");
-        let check = divisor.clone();
-        self.steps.require(
-            move |v| v.is_multiple_of(&check),
-            move |v| {
+        self.steps.constraint(move |v| {
+            (!v.is_multiple_of(&divisor)).then(|| {
                 Issue::new(codes::NOT_MULTIPLE_OF)
                     .with_meta("divisor", divisor.clone())
                     .with_meta("actual", v.clone())
-            },
-        );
+            })
+        });
         self
     }
 
     /// Allows a scale of at most `max`, the digits after the point: `invalid_scale` with
     /// `maxScale` and `actualScale`.
     pub fn scale(mut self, max: i32) -> Self {
-        self.steps.require(
-            move |v| v.scale() <= max,
-            move |v| {
+        self.steps.constraint(move |v| {
+            let actual = v.scale();
+            (actual > max).then(|| {
                 Issue::new(codes::INVALID_SCALE)
                     .with_meta("maxScale", max)
-                    .with_meta("actualScale", v.scale())
-            },
-        );
+                    .with_meta("actualScale", actual)
+            })
+        });
         self
     }
 }

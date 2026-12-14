@@ -60,14 +60,13 @@ impl Decoder<Json> for BoolDecoder {
 
 impl BoolDecoder {
     fn exactly(mut self, expected: bool) -> Self {
-        self.steps.require(
-            move |b| *b == expected,
-            move |b| {
+        self.steps.constraint(move |b| {
+            (*b != expected).then(|| {
                 Issue::new(codes::INVALID_VALUE)
                     .with_meta("expected", expected)
                     .with_meta("actual", *b)
-            },
-        );
+            })
+        });
         self
     }
 

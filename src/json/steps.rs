@@ -3,10 +3,11 @@ use crate::path::Path;
 use std::sync::Arc;
 
 type Transform<T> = Arc<dyn Fn(T) -> T + Send + Sync>;
-type Check<T> = Arc<dyn Fn(T) -> Result<T, Issue> + Send + Sync>;
+type Check<T> = Arc<dyn Fn(&T) -> Option<Issue> + Send + Sync>;
 
 /// One thing a built-in decoder does to its value: change it, which cannot fail, or check it,
-/// which can and may carry a custom message.
+/// which can and may carry a custom message. A check borrows the value rather than replacing it,
+/// and gives the issue it finds, if any.
 enum Step<T> {
     Transform(Transform<T>),
     Constraint {
@@ -67,20 +68,16 @@ impl<T> Steps<T> {
         self.steps.push(Step::Transform(Arc::new(f)));
     }
 
-    /// Adds a constraint that fails when `ok` does not hold, with the issue `fail` makes. The
-    /// issue is moved to the path the value was read at.
-    pub(crate) fn require(
+    /// Adds a constraint that gives the issue it finds in the value, if any. Giving an issue is
+    /// what makes the constraint fail, and the issue is moved to the path the value was read at.
+    ///
+    /// The type does not tie what the issue says to why it was given: a check can still compute
+    /// its evidence twice, or give an issue whose evidence it did not use. Compute the violation
+    /// once, decide by it, and put that same result in the issue.
+    pub(crate) fn constraint(
         &mut self,
-        ok: impl Fn(&T) -> bool + Send + Sync + 'static,
-        fail: impl Fn(&T) -> Issue + Send + Sync + 'static,
+        check: impl Fn(&T) -> Option<Issue> + Send + Sync + 'static,
     ) {
-        let check = move |value: T| {
-            if ok(&value) {
-                Ok(value)
-            } else {
-                Err(fail(&value))
-            }
-        };
         self.steps.push(Step::Constraint {
             check: Arc::new(check),
             message: None,
@@ -107,11 +104,14 @@ impl<T> Steps<T> {
 
     pub(crate) fn run(&self, mut value: T, path: &Path<'_>) -> Result<T, Issues> {
         for step in &self.steps {
-            value = match step {
-                Step::Transform(f) => f(value),
-                Step::Constraint { check, message } => check(value)
-                    .map_err(|issue| with_custom(issue.at(path.to_pointer()), message))?,
-            };
+            match step {
+                Step::Transform(f) => value = f(value),
+                Step::Constraint { check, message } => {
+                    if let Some(issue) = check(&value) {
+                        return Err(with_custom(issue.at(path.to_pointer()), message).into());
+                    }
+                }
+            }
         }
         Ok(value)
     }
@@ -121,5 +121,75 @@ fn with_custom(issue: Issue, message: &Option<String>) -> Issue {
     match message {
         Some(message) => issue.with_message(message.clone()),
         None => issue,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meta::MetaValue;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn issue_unless_even(v: &i64) -> Option<Issue> {
+        (v % 2 != 0).then(|| Issue::new("odd").with_meta("actual", *v))
+    }
+
+    #[test]
+    fn each_constraint_is_called_once_whether_it_passes_or_fails() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut steps = Steps::default();
+        let counted = Arc::clone(&calls);
+        steps.constraint(move |v: &i64| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            issue_unless_even(v)
+        });
+        assert_eq!(steps.run(2, &Path::ROOT).unwrap(), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(steps.run(3, &Path::ROOT).is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_constraint_checks_the_value_the_transformations_before_it_made() {
+        let mut steps = Steps::default();
+        steps.transform(|v: i64| v + 1);
+        steps.constraint(issue_unless_even);
+        assert_eq!(steps.run(1, &Path::ROOT).unwrap(), 2);
+        let issue = steps
+            .run(2, &Path::ROOT)
+            .unwrap_err()
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(issue.meta()["actual"], MetaValue::from(3));
+    }
+
+    #[test]
+    fn the_first_failing_constraint_stops_the_steps_after_it() {
+        let later = Arc::new(AtomicUsize::new(0));
+        let mut steps = Steps::default();
+        steps.constraint(issue_unless_even);
+        let counted = Arc::clone(&later);
+        steps.constraint(move |_: &i64| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        let issues = steps.run(1, &Path::ROOT).unwrap_err();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(later.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_issue_found_goes_to_the_path_with_its_custom_message_and_its_meta_kept() {
+        let mut steps = Steps::default();
+        steps.constraint(issue_unless_even);
+        steps.set_message("must be even".to_owned());
+        let parent = Path::ROOT;
+        let path = parent.key("n");
+        let issue = steps.run(5, &path).unwrap_err().into_iter().next().unwrap();
+        assert_eq!(issue.path().to_string(), "/n");
+        assert_eq!(issue.code(), "odd");
+        assert_eq!(issue.custom_message(), Some("must be even"));
+        assert_eq!(issue.meta()["actual"], MetaValue::from(5));
     }
 }
