@@ -105,7 +105,7 @@ impl StringDecoder {
         key: &'static str,
     ) -> Self {
         self.steps
-            .require(move |s| ok(s), move |_| invalid_format(key));
+            .constraint(move |s| (!ok(s)).then(|| invalid_format(key)));
         self
     }
 
@@ -165,94 +165,89 @@ impl StringDecoder {
     /// Requires a character that is not whitespace, in the sense [`trim`](Self::trim) uses:
     /// `blank`. An empty string is blank.
     pub fn non_blank(mut self) -> Self {
-        self.steps.require(
-            |s| !s.chars().all(is_white_space),
-            |_| Issue::new(codes::BLANK),
-        );
+        self.steps.constraint(|s| {
+            s.chars()
+                .all(is_white_space)
+                .then(|| Issue::new(codes::BLANK))
+        });
         self
     }
 
     /// Requires at least `n` characters, counted as Unicode scalar values: `too_short` with `min`
     /// and `actual`.
     pub fn min_length(mut self, n: usize) -> Self {
-        self.steps.require(
-            move |s| scalar_count(s) >= n,
-            move |s| {
+        self.steps.constraint(move |s| {
+            let actual = scalar_count(s);
+            (actual < n).then(|| {
                 Issue::new(codes::TOO_SHORT)
                     .with_meta("min", n)
-                    .with_meta("actual", scalar_count(s))
-            },
-        );
+                    .with_meta("actual", actual)
+            })
+        });
         self
     }
 
     /// Allows at most `n` characters, counted as Unicode scalar values: `too_long` with `max` and
     /// `actual`.
     pub fn max_length(mut self, n: usize) -> Self {
-        self.steps.require(
-            move |s| scalar_count(s) <= n,
-            move |s| {
+        self.steps.constraint(move |s| {
+            let actual = scalar_count(s);
+            (actual > n).then(|| {
                 Issue::new(codes::TOO_LONG)
                     .with_meta("max", n)
-                    .with_meta("actual", scalar_count(s))
-            },
-        );
+                    .with_meta("actual", actual)
+            })
+        });
         self
     }
 
     /// Requires exactly `n` characters, counted as Unicode scalar values: `invalid_length` with
     /// `expected` and `actual`.
     pub fn length(mut self, n: usize) -> Self {
-        self.steps.require(
-            move |s| scalar_count(s) == n,
-            move |s| {
+        self.steps.constraint(move |s| {
+            let actual = scalar_count(s);
+            (actual != n).then(|| {
                 Issue::new(codes::INVALID_LENGTH)
                     .with_meta("expected", n)
-                    .with_meta("actual", scalar_count(s))
-            },
-        );
+                    .with_meta("actual", actual)
+            })
+        });
         self
     }
 
     /// Requires the string to start with `prefix`: `invalid_format` with `prefix`.
     pub fn starts_with(mut self, prefix: impl Into<String>) -> Self {
-        let prefix = prefix.into();
-        let expected = prefix.clone();
-        self.steps.require(
-            move |s| s.starts_with(expected.as_str()),
-            move |_| {
+        let prefix: String = prefix.into();
+        self.steps.constraint(move |s| {
+            (!s.starts_with(prefix.as_str())).then(|| {
                 invalid_format(message_keys::INVALID_FORMAT_STARTS_WITH)
                     .with_meta("prefix", prefix.clone())
-            },
-        );
+            })
+        });
         self
     }
 
     /// Requires the string to end with `suffix`: `invalid_format` with `suffix`.
     pub fn ends_with(mut self, suffix: impl Into<String>) -> Self {
-        let suffix = suffix.into();
-        let expected = suffix.clone();
-        self.steps.require(
-            move |s| s.ends_with(expected.as_str()),
-            move |_| {
+        let suffix: String = suffix.into();
+        self.steps.constraint(move |s| {
+            (!s.ends_with(suffix.as_str())).then(|| {
                 invalid_format(message_keys::INVALID_FORMAT_ENDS_WITH)
                     .with_meta("suffix", suffix.clone())
-            },
-        );
+            })
+        });
         self
     }
 
     /// Requires the string to contain `substring`: `invalid_format` with `substring`.
     pub fn contains(mut self, substring: impl Into<String>) -> Self {
-        let substring = substring.into();
-        let expected = substring.clone();
-        self.steps.require(
-            move |s| s.contains(expected.as_str()),
-            move |_| {
+        let substring: String = substring.into();
+        self.steps.constraint(move |s| {
+            (!s.contains(substring.as_str())).then(|| {
                 invalid_format(message_keys::INVALID_FORMAT_INCLUDES)
                     .with_meta("substring", substring.clone())
-            },
-        );
+            })
+        });
         self
     }
 
@@ -261,15 +256,13 @@ impl StringDecoder {
         let mut allowed: Vec<String> = allowed.into_iter().map(Into::into).collect();
         allowed.sort();
         allowed.dedup();
-        let check = allowed.clone();
-        self.steps.require(
-            move |s| check.binary_search(s).is_ok(),
-            move |s| {
+        self.steps.constraint(move |s| {
+            allowed.binary_search(s).is_err().then(|| {
                 Issue::new(codes::NOT_ALLOWED)
                     .with_meta("allowed", allowed.clone())
                     .with_meta("actual", s.clone())
-            },
-        );
+            })
+        });
         self
     }
 
@@ -305,10 +298,10 @@ impl StringDecoder {
         };
         let matchers = Matchers::new(compiled);
         let pattern = pattern.to_owned();
-        self.steps.require(
-            move |s| matchers.matches(s),
-            move |_| Issue::new(codes::INVALID_FORMAT).with_meta("pattern", pattern.clone()),
-        );
+        self.steps.constraint(move |s| {
+            (!matchers.matches(s))
+                .then(|| Issue::new(codes::INVALID_FORMAT).with_meta("pattern", pattern.clone()))
+        });
         self
     }
 

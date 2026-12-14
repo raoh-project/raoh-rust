@@ -122,34 +122,34 @@ where
     /// Requires at least one element: `too_small` with `min` 1 and `actual` 0.
     pub fn non_empty(mut self) -> Self {
         self.steps
-            .require(|items| !items.is_empty(), |_| non_empty_issue());
+            .constraint(|items| items.is_empty().then(non_empty_issue));
         self
     }
 
     /// Requires at least `n` elements: `too_small` with `min` and `actual`.
     pub fn min_size(mut self, n: usize) -> Self {
-        self.steps.require(
-            move |items| items.len() >= n,
-            move |items| min_size_issue(n, items.len()),
-        );
+        self.steps.constraint(move |items| {
+            let actual = items.len();
+            (actual < n).then(|| min_size_issue(n, actual))
+        });
         self
     }
 
     /// Allows at most `n` elements: `too_big` with `max` and `actual`.
     pub fn max_size(mut self, n: usize) -> Self {
-        self.steps.require(
-            move |items| items.len() <= n,
-            move |items| max_size_issue(n, items.len()),
-        );
+        self.steps.constraint(move |items| {
+            let actual = items.len();
+            (actual > n).then(|| max_size_issue(n, actual))
+        });
         self
     }
 
     /// Requires exactly `n` elements: `invalid_size` with `expected` and `actual`.
     pub fn size(mut self, n: usize) -> Self {
-        self.steps.require(
-            move |items| items.len() == n,
-            move |items| size_issue(n, items.len()),
-        );
+        self.steps.constraint(move |items| {
+            let actual = items.len();
+            (actual != n).then(|| size_issue(n, actual))
+        });
         self
     }
 
@@ -160,23 +160,18 @@ where
     where
         D::Output: Same + Clone + Into<MetaValue>,
     {
-        self.steps.require(
-            |items| {
-                let mut seen = HashSet::with_capacity(items.len());
-                items.iter().all(|item| seen.insert(ByValue(item)))
-            },
-            |items| {
-                let mut seen = HashSet::with_capacity(items.len());
-                let mut repeated = HashSet::new();
-                let mut duplicates: Vec<MetaValue> = Vec::new();
-                for item in items {
-                    if !seen.insert(ByValue(item)) && repeated.insert(ByValue(item)) {
-                        duplicates.push(item.clone().into());
-                    }
+        self.steps.constraint(|items| {
+            let mut seen = HashSet::with_capacity(items.len());
+            let mut repeated = HashSet::new();
+            let mut duplicates: Vec<MetaValue> = Vec::new();
+            for item in items {
+                if !seen.insert(ByValue(item)) && repeated.insert(ByValue(item)) {
+                    duplicates.push(item.clone().into());
                 }
-                Issue::new(codes::DUPLICATE_ELEMENT).with_meta("duplicates", duplicates)
-            },
-        );
+            }
+            (!duplicates.is_empty())
+                .then(|| Issue::new(codes::DUPLICATE_ELEMENT).with_meta("duplicates", duplicates))
+        });
         self
     }
 
@@ -187,10 +182,10 @@ where
         D::Output: Same + Clone + Into<MetaValue> + Send + Sync,
     {
         let expected: MetaValue = element.clone().into();
-        self.steps.require(
-            move |items| items.iter().any(|item| item.same(&element)),
-            move |_| Issue::new(codes::MISSING_ELEMENT).with_meta("expected", expected.clone()),
-        );
+        self.steps.constraint(move |items| {
+            (!items.iter().any(|item| item.same(&element)))
+                .then(|| Issue::new(codes::MISSING_ELEMENT).with_meta("expected", expected.clone()))
+        });
         self
     }
 
@@ -203,23 +198,20 @@ where
     {
         let wanted: Vec<D::Output> = elements.into_iter().collect();
         let expected: Vec<MetaValue> = wanted.iter().cloned().map(Into::into).collect();
-        let missing = move |items: &Vec<D::Output>| -> Vec<D::Output> {
+        self.steps.constraint(move |items| {
             let present: HashSet<ByValue<&D::Output>> = items.iter().map(ByValue).collect();
-            wanted
+            let missing: Vec<MetaValue> = wanted
                 .iter()
                 .filter(|e| !present.contains(&ByValue(*e)))
                 .cloned()
-                .collect()
-        };
-        let check = missing.clone();
-        self.steps.require(
-            move |items| check(items).is_empty(),
-            move |items| {
+                .map(Into::into)
+                .collect();
+            (!missing.is_empty()).then(|| {
                 Issue::new(codes::MISSING_ELEMENTS)
                     .with_meta("expected", expected.clone())
-                    .with_meta("missing", missing(items))
-            },
-        );
+                    .with_meta("missing", missing)
+            })
+        });
         self
     }
 
@@ -287,6 +279,61 @@ mod tests {
 
     fn issues<T: std::fmt::Debug>(result: Result<T, DecodeError>) -> Issues {
         result.unwrap_err().into_issues().unwrap()
+    }
+
+    /// The duplicates by the plain definition, with no hashing: each value found earlier in the
+    /// list, once, in the order of its second occurrence.
+    fn reference_duplicates(items: &[i64]) -> Vec<i64> {
+        let mut duplicates = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            if items[..i].contains(item) && !duplicates.contains(item) {
+                duplicates.push(*item);
+            }
+        }
+        duplicates
+    }
+
+    /// The wanted values the list lacks, by the plain definition, in the order and number wanted.
+    fn reference_missing(items: &[i64], wanted: &[i64]) -> Vec<i64> {
+        wanted
+            .iter()
+            .copied()
+            .filter(|w| !items.contains(w))
+            .collect()
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn unique_fails_exactly_when_there_are_duplicates_and_lists_them(
+            items in proptest::collection::vec(-4i64..4, 0..12),
+        ) {
+            let expected = reference_duplicates(&items);
+            match i64().list().unique().decode(&json!(items)) {
+                Ok(_) => proptest::prop_assert!(expected.is_empty()),
+                Err(e) => {
+                    let issue = e.into_issues().unwrap().into_iter().next().unwrap();
+                    proptest::prop_assert!(!expected.is_empty());
+                    proptest::prop_assert_eq!(&issue.meta()["duplicates"], &MetaValue::from(expected));
+                }
+            }
+        }
+
+        #[test]
+        fn contains_all_fails_exactly_when_something_is_missing_and_lists_it(
+            items in proptest::collection::vec(-4i64..4, 0..8),
+            wanted in proptest::collection::vec(-4i64..4, 1..6),
+        ) {
+            let expected = reference_missing(&items, &wanted);
+            match i64().list().contains_all(wanted.clone()).decode(&json!(items)) {
+                Ok(_) => proptest::prop_assert!(expected.is_empty()),
+                Err(e) => {
+                    let issue = e.into_issues().unwrap().into_iter().next().unwrap();
+                    proptest::prop_assert!(!expected.is_empty());
+                    proptest::prop_assert_eq!(&issue.meta()["missing"], &MetaValue::from(expected));
+                    proptest::prop_assert_eq!(&issue.meta()["expected"], &MetaValue::from(wanted));
+                }
+            }
+        }
     }
 
     #[test]

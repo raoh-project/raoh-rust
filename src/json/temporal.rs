@@ -65,45 +65,43 @@ impl<T: Chronological> TemporalDecoder<T> {
 
     /// Requires a value strictly before `bound`: `out_of_range` with `before` and `actual`.
     pub fn before(mut self, bound: T) -> Self {
-        self.steps.require(
-            move |v| v.chronological_cmp(&bound) == Ordering::Less,
-            move |v| {
+        self.steps.constraint(move |v| {
+            (v.chronological_cmp(&bound) != Ordering::Less).then(|| {
                 Issue::new(codes::OUT_OF_RANGE)
                     .with_message_key(message_keys::OUT_OF_RANGE_BEFORE)
                     .with_meta("before", bound)
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 
     /// Requires a value strictly after `bound`: `out_of_range` with `after` and `actual`.
     pub fn after(mut self, bound: T) -> Self {
-        self.steps.require(
-            move |v| v.chronological_cmp(&bound) == Ordering::Greater,
-            move |v| {
+        self.steps.constraint(move |v| {
+            (v.chronological_cmp(&bound) != Ordering::Greater).then(|| {
                 Issue::new(codes::OUT_OF_RANGE)
                     .with_message_key(message_keys::OUT_OF_RANGE_AFTER)
                     .with_meta("after", bound)
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 
     /// Requires a value from `from` to `to`, both included: `out_of_range` with `from`, `to` and
     /// `actual`.
     pub fn between(mut self, from: T, to: T) -> Self {
-        self.steps.require(
-            move |v| v.chronological_cmp(&from).is_ge() && v.chronological_cmp(&to).is_le(),
-            move |v| {
+        self.steps.constraint(move |v| {
+            let within = v.chronological_cmp(&from).is_ge() && v.chronological_cmp(&to).is_le();
+            (!within).then(|| {
                 Issue::new(codes::OUT_OF_RANGE)
                     .with_message_key(message_keys::OUT_OF_RANGE_BETWEEN)
                     .with_meta("from", from)
                     .with_meta("to", to)
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 }

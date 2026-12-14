@@ -190,27 +190,25 @@ impl<T: Integer> IntDecoder<T> {
 
     /// Requires at least `min`: `out_of_range` with `min` and `actual`.
     pub fn min(mut self, min: T) -> Self {
-        self.steps.require(
-            move |v| *v >= min,
-            move |v| {
+        self.steps.constraint(move |v| {
+            (*v < min).then(|| {
                 out_of_range(message_keys::OUT_OF_RANGE_MINIMUM)
                     .with_meta("min", min)
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 
     /// Allows at most `max`: `out_of_range` with `max` and `actual`.
     pub fn max(mut self, max: T) -> Self {
-        self.steps.require(
-            move |v| *v <= max,
-            move |v| {
+        self.steps.constraint(move |v| {
+            (*v > max).then(|| {
                 out_of_range(message_keys::OUT_OF_RANGE_MAXIMUM)
                     .with_meta("max", max)
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 
@@ -218,28 +216,26 @@ impl<T: Integer> IntDecoder<T> {
     /// `actual`.
     pub fn range(mut self, range: RangeInclusive<T>) -> Self {
         let (min, max) = range.into_inner();
-        self.steps.require(
-            move |v| min <= *v && *v <= max,
-            move |v| {
+        self.steps.constraint(move |v| {
+            (*v < min || max < *v).then(|| {
                 out_of_range(message_keys::OUT_OF_RANGE_RANGE)
                     .with_meta("min", min)
                     .with_meta("max", max)
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 
     /// Requires a value above zero: `out_of_range` with `min` 1 and `actual`.
     pub fn positive(mut self) -> Self {
-        self.steps.require(
-            |v| *v >= T::ONE,
-            |v| {
+        self.steps.constraint(|v| {
+            (*v < T::ONE).then(|| {
                 out_of_range(message_keys::OUT_OF_RANGE_POSITIVE)
                     .with_meta("min", T::ONE)
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 
@@ -250,14 +246,13 @@ impl<T: Integer> IntDecoder<T> {
     /// When `divisor` is zero.
     pub fn multiple_of(mut self, divisor: T) -> Self {
         assert!(!divisor.is_zero(), "divisor must not be zero");
-        self.steps.require(
-            move |v| v.is_multiple_of(divisor),
-            move |v| {
+        self.steps.constraint(move |v| {
+            (!v.is_multiple_of(divisor)).then(|| {
                 Issue::new(codes::NOT_MULTIPLE_OF)
                     .with_meta("divisor", divisor)
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 
@@ -266,15 +261,13 @@ impl<T: Integer> IntDecoder<T> {
         let mut allowed: Vec<T> = allowed.into_iter().collect();
         allowed.sort();
         allowed.dedup();
-        let check = allowed.clone();
-        self.steps.require(
-            move |v| check.binary_search(v).is_ok(),
-            move |v| {
+        self.steps.constraint(move |v| {
+            allowed.binary_search(v).is_err().then(|| {
                 Issue::new(codes::NOT_ALLOWED)
                     .with_meta("allowed", allowed.clone())
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 }
@@ -282,40 +275,37 @@ impl<T: Integer> IntDecoder<T> {
 impl<T: SignedInteger> IntDecoder<T> {
     /// Requires a value below zero: `out_of_range` with `max` -1 and `actual`.
     pub fn negative(mut self) -> Self {
-        self.steps.require(
-            |v| *v <= T::MINUS_ONE,
-            |v| {
+        self.steps.constraint(|v| {
+            (*v > T::MINUS_ONE).then(|| {
                 out_of_range(message_keys::OUT_OF_RANGE_NEGATIVE)
                     .with_meta("max", T::MINUS_ONE)
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 
     /// Requires zero or above: `out_of_range` with `min` 0 and `actual`.
     pub fn non_negative(mut self) -> Self {
-        self.steps.require(
-            |v| *v >= T::ZERO,
-            |v| {
+        self.steps.constraint(|v| {
+            (*v < T::ZERO).then(|| {
                 out_of_range(message_keys::OUT_OF_RANGE_NON_NEGATIVE)
                     .with_meta("min", T::ZERO)
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 
     /// Requires zero or below: `out_of_range` with `max` 0 and `actual`.
     pub fn non_positive(mut self) -> Self {
-        self.steps.require(
-            |v| *v <= T::ZERO,
-            |v| {
+        self.steps.constraint(|v| {
+            (*v > T::ZERO).then(|| {
                 out_of_range(message_keys::OUT_OF_RANGE_NON_POSITIVE)
                     .with_meta("max", T::ZERO)
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 }
@@ -380,17 +370,16 @@ impl<F: Float> FloatDecoder<F> {
         key: &'static str,
         bounds: Vec<(&'static str, F)>,
     ) -> Self {
-        self.steps.require(
-            move |v| ok(float_order(*v, against)),
-            move |v| {
+        self.steps.constraint(move |v| {
+            (!ok(float_order(*v, against))).then(|| {
                 bounds
                     .iter()
                     .fold(out_of_range(key), |issue, (name, bound)| {
                         issue.with_meta(*name, *bound)
                     })
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 
@@ -425,15 +414,14 @@ impl<F: Float> FloatDecoder<F> {
     /// `actual`.
     pub fn range(mut self, range: RangeInclusive<F>) -> Self {
         let (min, max) = range.into_inner();
-        self.steps.require(
-            move |v| float_order(*v, min).is_ge() && float_order(*v, max).is_le(),
-            move |v| {
+        self.steps.constraint(move |v| {
+            (!(float_order(*v, min).is_ge() && float_order(*v, max).is_le())).then(|| {
                 out_of_range(message_keys::OUT_OF_RANGE_RANGE)
                     .with_meta("min", min)
                     .with_meta("max", max)
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 
@@ -483,15 +471,13 @@ impl<F: Float> FloatDecoder<F> {
         let mut allowed: Vec<F> = allowed.into_iter().collect();
         allowed.sort_by(|a, b| float_order(*a, *b));
         allowed.dedup_by(|a, b| float_same(*a, *b));
-        let check = allowed.clone();
-        self.steps.require(
-            move |v| check.iter().any(|a| float_same(*a, *v)),
-            move |v| {
+        self.steps.constraint(move |v| {
+            (!allowed.iter().any(|a| float_same(*a, *v))).then(|| {
                 Issue::new(codes::NOT_ALLOWED)
                     .with_meta("allowed", allowed.clone())
                     .with_meta("actual", *v)
-            },
-        );
+            })
+        });
         self
     }
 }

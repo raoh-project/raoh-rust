@@ -107,34 +107,34 @@ where
     /// Requires at least one member: `too_small` with `min` 1 and `actual` 0.
     pub fn non_empty(mut self) -> Self {
         self.steps
-            .require(|members| !members.is_empty(), |_| non_empty_issue());
+            .constraint(|members| members.is_empty().then(non_empty_issue));
         self
     }
 
     /// Requires at least `n` members: `too_small` with `min` and `actual`.
     pub fn min_size(mut self, n: usize) -> Self {
-        self.steps.require(
-            move |members| members.len() >= n,
-            move |members| min_size_issue(n, members.len()),
-        );
+        self.steps.constraint(move |members| {
+            let actual = members.len();
+            (actual < n).then(|| min_size_issue(n, actual))
+        });
         self
     }
 
     /// Allows at most `n` members: `too_big` with `max` and `actual`.
     pub fn max_size(mut self, n: usize) -> Self {
-        self.steps.require(
-            move |members| members.len() <= n,
-            move |members| max_size_issue(n, members.len()),
-        );
+        self.steps.constraint(move |members| {
+            let actual = members.len();
+            (actual > n).then(|| max_size_issue(n, actual))
+        });
         self
     }
 
     /// Requires exactly `n` members: `invalid_size` with `expected` and `actual`.
     pub fn size(mut self, n: usize) -> Self {
-        self.steps.require(
-            move |members| members.len() == n,
-            move |members| size_issue(n, members.len()),
-        );
+        self.steps.constraint(move |members| {
+            let actual = members.len();
+            (actual != n).then(|| size_issue(n, actual))
+        });
         self
     }
 }
