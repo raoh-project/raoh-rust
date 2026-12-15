@@ -323,6 +323,11 @@ fn list_constraints_take_time_in_the_elements() {
     );
 }
 
+/// Whether the `i`th element is `i`: each of a list of names `0`, `1`, … found its own value.
+fn each_its_own(found: Vec<usize>) -> bool {
+    found.into_iter().enumerate().all(|(at, value)| at == value)
+}
+
 /// `0`, `1`, … `n - 1`.
 fn keys(n: usize) -> Vec<String> {
     (0..n).map(|i| i.to_string()).collect()
@@ -364,7 +369,9 @@ fn one_of_takes_time_in_the_log_of_the_allowed_values() {
 #[test]
 fn enum_of_takes_time_in_the_log_of_the_names() {
     grows_with_the_input("building enum_of", 500, keys, |keys| {
-        drop(enum_of(keys.iter().map(|k| (k.as_str(), ()))));
+        drop(enum_of(
+            keys.iter().enumerate().map(|(at, k)| (k.as_str(), at)),
+        ));
     });
     grows_with_the_input(
         "enum_of",
@@ -372,11 +379,12 @@ fn enum_of_takes_time_in_the_log_of_the_names() {
         |n| {
             let keys = keys(n);
             (
-                enum_of(keys.iter().map(|k| (k.as_str(), ()))).list(),
+                enum_of(keys.iter().enumerate().map(|(at, k)| (k.as_str(), at))).list(),
                 names(n),
             )
         },
-        |(decoder, input)| assert!(decoder.decode(input).is_ok()),
+        // Each name gives its own value: a lookup that found another name would not.
+        |(decoder, input)| assert!(each_its_own(decoder.decode(input).unwrap())),
     );
 }
 
@@ -384,7 +392,12 @@ fn enum_of_takes_time_in_the_log_of_the_names() {
 fn discriminate_takes_time_in_the_log_of_the_variants() {
     let variants = |n: usize| {
         (0..n)
-            .map(|i| variant(i.to_string(), object((field("kind", string()),))))
+            .map(|i| {
+                variant(
+                    i.to_string(),
+                    object((field("kind", string()),)).map(move |_| i),
+                )
+            })
             .collect::<Vec<_>>()
     };
     grows_with_the_input("building discriminate", 500, variants, |variants| {
@@ -400,7 +413,7 @@ fn discriminate_takes_time_in_the_log_of_the_variants() {
                 Value::Array(tagged.collect()),
             )
         },
-        |(decoder, input)| assert!(decoder.decode(input).is_ok()),
+        |(decoder, input)| assert!(each_its_own(decoder.decode(input).unwrap())),
     );
 }
 

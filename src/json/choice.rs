@@ -441,7 +441,7 @@ for_tuples!(variants);
 mod tests {
     use super::*;
     use crate::MetaValue;
-    use crate::json::{field, i64, object};
+    use crate::json::{JsonDecoderExt, field, i64, object};
     use serde_json::json;
 
     fn shape() -> impl Decoder<Json, Output = i64> {
@@ -470,6 +470,81 @@ mod tests {
                 .unwrap(),
             6
         );
+    }
+
+    #[test]
+    fn each_tag_picks_its_own_variant_though_tags_sort_otherwise() {
+        // Declared square, rect; sorted rect, square.
+        let area = |input| shape().decode(&input).unwrap();
+        assert_eq!(area(json!({"kind": "square", "side": 3})), 9);
+        assert_eq!(area(json!({"kind": "rect", "w": 2, "h": 3})), 6);
+
+        // Declared in an order code point order does not keep: "9" sorts after "10".
+        let tags = ["b", "9", "a", "10", "c"];
+        let variants: Vec<_> = tags
+            .iter()
+            .enumerate()
+            .map(|(at, &tag)| variant(tag, string().map(move |_| at)))
+            .collect();
+        let picked = discriminate_by("kind", string(), variants);
+        for (at, tag) in tags.iter().enumerate() {
+            assert_eq!(picked.decode(&json!(tag)).unwrap(), at, "{tag}");
+        }
+        let issue = first(picked.decode(&json!("d")));
+        assert_eq!(
+            issue.meta()["allowed"],
+            MetaValue::from(vec!["10", "9", "a", "b", "c"])
+        );
+    }
+
+    #[test]
+    fn discriminate_by_looks_up_the_tag_its_decoder_gives() {
+        let shape = discriminate_by(
+            "kind",
+            object((field("kind", string().trim().lowercase()),)).map(|(k,)| k),
+            (variant(
+                "square",
+                object((field("side", i64()),)).map(|(s,)| s * s),
+            ),),
+        );
+        assert_eq!(
+            shape
+                .decode(&json!({"kind": " SQUARE ", "side": 4}))
+                .unwrap(),
+            16
+        );
+    }
+
+    #[test]
+    fn no_variants_allow_no_tag() {
+        let none = discriminate("kind", Vec::<Variant<crate::json::IntDecoder<i64>>>::new());
+        let issue = first(none.decode(&json!({"kind": "a"})));
+        assert_eq!(issue.code(), "not_allowed");
+        assert_eq!(
+            issue.meta()["allowed"],
+            MetaValue::from(Vec::<String>::new())
+        );
+    }
+
+    #[test]
+    fn what_the_picked_variant_gives_wrong_is_given_as_it_is() {
+        let issue = first(shape().decode(&json!({"kind": "square"})));
+        assert_eq!(issue.code(), "required");
+        assert_eq!(issue.path().to_string(), "/side");
+
+        fn nested() -> crate::BoxDecoder<Json, usize> {
+            crate::lazy(nested).list().map(|inner| inner.len()).boxed()
+        }
+        let deep = (0..129).fold(json!([]), |inner, _| json!([inner]));
+        let picked = discriminate(
+            "kind",
+            vec![variant(
+                "deep",
+                object((field("v", nested()),)).map(|(v,)| v),
+            )],
+        );
+        let found = picked.decode(&json!({"kind": "deep", "v": deep}));
+        assert!(matches!(found, Err(DecodeError::Stopped(_))), "{found:?}");
     }
 
     #[test]

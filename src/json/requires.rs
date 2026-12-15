@@ -106,6 +106,52 @@ mod tests {
         assert_eq!(ints(&[]).get(&0), None);
     }
 
+    thread_local! {
+        static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn counted(a: &u32, b: &u32) -> Ordering {
+        COMPARED.with(|n| n.set(n.get() + 1));
+        a.cmp(b)
+    }
+
+    fn comparisons(f: impl FnOnce()) -> usize {
+        COMPARED.with(|n| n.set(0));
+        f();
+        COMPARED.with(std::cell::Cell::get)
+    }
+
+    /// Building compares about n log n times, and a lookup log n times, in the order kept with
+    /// the values: a check of each against every other, or a lookup that goes over them all,
+    /// compares about n times as often.
+    #[test]
+    fn compares_n_log_n_times_to_build_and_log_n_times_to_look_up() {
+        const N: u32 = 1024;
+        // Reversed, then interleaved, so that the sort has work to do.
+        let values: Vec<u32> = (0..N).rev().map(|v| v * 7919 % N).collect();
+        let mut set = None;
+        let built = comparisons(|| {
+            set = Some(Distinct::new(
+                values,
+                |v| v,
+                counted,
+                |v| format!("{v} twice"),
+            ));
+        });
+        let set = set.unwrap();
+        assert!(
+            built <= 2 * 10 * N as usize,
+            "{built} comparisons to build {N}"
+        );
+        for v in [0, N / 3, N - 1, N] {
+            let looked = comparisons(|| assert_eq!(set.get(&v).is_some(), v < N));
+            assert!(
+                looked <= 11,
+                "{looked} comparisons to look {v} up among {N}"
+            );
+        }
+    }
+
     #[test]
     #[should_panic(expected = "3 twice")]
     fn refuses_a_key_given_twice_wherever_it_is() {
