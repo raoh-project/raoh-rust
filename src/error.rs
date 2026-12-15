@@ -121,7 +121,8 @@ struct StopInner {
 pub enum Limit {
     /// A run goes at most 128 `lazy` decoders deep.
     Lazy,
-    /// The metadata of an issue nests lists, records and issues at most 256 deep.
+    /// The metadata of an issue nests lists, records and issues at most 256 deep. This limit is
+    /// this crate's own, not the Raoh Specification's.
     Metadata,
 }
 

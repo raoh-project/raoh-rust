@@ -32,7 +32,9 @@
   as a `lazy` past the limit of a run does, with `Stopped::exceeded` giving `Limit::Metadata` and
   `Stopped::path` the path of that `one_of`. Each `one_of` that fails inside the candidate of
   another nests its issues three levels deeper. `Stopped::limit` gives the number of the limit
-  the run would have gone past.
+  the run would have gone past. This limit is this crate's own, for the stack Rust takes to go
+  down nested values; the Raoh Specification does not promise that a decoder built from finitely
+  many parts runs within the host's stack, and no case of its suite nests `oneOf` that deep.
 - `Elements::get` is `Elements::element`, and `Members::get` is `Members::member`. A type that
   has a `get` of its own, or derefs to one that has, as `JsonArray`, `JsonObject` and
   `serde_json`'s `Vec<Value>` and `Map` do, gave its own `get` or the trait's depending on whether

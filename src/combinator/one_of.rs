@@ -15,7 +15,8 @@ use crate::path::Path;
 /// A run that stops in an alternative stays stopped: the alternatives after it are not tried.
 /// A run also stops, with [`Limit::Metadata`], at a `one_of` whose `one_of_failed` would hold
 /// metadata nested more than 256 deep, which each `one_of` failing inside a candidate of another
-/// nests three levels deeper.
+/// nests three levels deeper. That limit is this crate's own, not the Raoh Specification's: it
+/// bounds the stack that dropping, cloning, comparing and writing the issues take.
 ///
 /// ```
 /// use raoh::json::prelude::*;

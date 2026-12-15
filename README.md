@@ -394,7 +394,10 @@ candidate, and `object`, tuples, `list` and `dict` neither gather it nor go on. 
 A run also stops at a `one_of` whose `one_of_failed` would hold metadata nested more than 256
 deep. Each `one_of` that fails inside a candidate of another nests the issues three levels
 deeper, so a decoder failing through a `one_of` at every level of 85 nested arrays stops there,
-with `Stopped::exceeded` giving `Limit::Metadata` and the path of that `one_of`.
+with `Stopped::exceeded` giving `Limit::Metadata` and the path of that `one_of`. This limit is
+raoh-rust's own, for the stack Rust takes to go down nested values, and not one the Raoh
+Specification fixes; the specification does not promise that a decoder built from finitely many
+parts runs within the host's stack.
 
 The count travels in the `Path` a decoder is given. A decoder you write passes that path, or one
 made from it with `key` or `index`, to the decoders it calls, and passes their stop on, as `?`
