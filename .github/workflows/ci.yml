@@ -22,6 +22,9 @@ jobs:
       - run: cargo clippy --all-features --all-targets -- -D warnings
       - run: cargo test --all-features
       - run: cargo test
+      # The first levels of a node are dropped and cloned by calls, whose frames an optimized
+      # build lays out differently, so the deep nodes are dropped and cloned in one too.
+      - run: cargo test --release --all-features --test node_lifecycle
       - run: cargo doc --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings

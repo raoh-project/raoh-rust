@@ -7,6 +7,7 @@
 //! no `Drop`, so a program can still move a string or an array out of a node it matches.
 
 use super::{JsonArray, JsonObject, Node};
+use std::cell::Cell;
 use std::fmt;
 use std::iter::Zip;
 use std::mem;
@@ -58,6 +59,7 @@ impl Level {
     }
 }
 
+#[inline]
 fn has_children(node: &Node) -> bool {
     match node {
         Node::Array(array) => !array.0.is_empty(),
@@ -88,18 +90,55 @@ fn drop_all(mut level: Level) {
     }
 }
 
+/// How many levels of containers are dropped or cloned by calls that go one deeper for each
+/// level, before what is below them is left to [`drop_all`] or [`fill`]. Most nodes are
+/// shallower, and are dropped and cloned as the derived `Drop` and `Clone` did, and as fast:
+/// going down by calls keeps no level aside, and goes over each level once, where `drop_all`
+/// and `fill` go over it again for its containers. The stack this takes is bounded by this, not
+/// by the depth of the node.
+const RECURSED: usize = 64;
+
+thread_local! {
+    /// How many containers this thread is dropping inside one another.
+    static DROPPING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Drops `children`, taken out of a container being dropped. While fewer than [`RECURSED`]
+/// containers are being dropped inside one another on this thread, `children` are dropped as
+/// the compiler drops a vector, which goes over it once and one call deeper for each container
+/// in it; from there on, [`drop_all`] drops them, with no more stack for a deeper one.
+///
+/// The count is kept for the thread because the compiler's drop of a vector cannot pass one on.
+/// Dropping a node frees memory and runs no code of a program's, so it does not panic and the
+/// count is always set back; were it left high, later drops would only go to `drop_all` sooner.
+#[inline]
+fn drop_children<T>(children: Vec<T>, level: impl FnOnce(Vec<T>) -> Level) {
+    DROPPING.with(|dropping| {
+        let depth = dropping.get();
+        if depth == RECURSED {
+            drop_all(level(children));
+        } else {
+            dropping.set(depth + 1);
+            drop(children);
+            dropping.set(depth);
+        }
+    });
+}
+
 impl Drop for JsonArray {
+    #[inline]
     fn drop(&mut self) {
         if !self.0.is_empty() {
-            drop_all(Level::Elements(mem::take(&mut self.0), 0));
+            drop_children(mem::take(&mut self.0), |c| Level::Elements(c, 0));
         }
     }
 }
 
 impl Drop for JsonObject {
+    #[inline]
     fn drop(&mut self) {
         if !self.members.is_empty() {
-            drop_all(Level::Members(mem::take(&mut self.members), 0));
+            drop_children(mem::take(&mut self.members), |c| Level::Members(c, 0));
         }
     }
 }
@@ -235,13 +274,6 @@ fn fill(mut pairs: Pairs<'_, '_>) {
         }
     }
 }
-
-/// How many levels of a container being cloned are cloned by calls that go one deeper for each
-/// level, before what is below them is left to [`fill`]. Such a call copies a level in one pass,
-/// where `fill` copies it and then goes over it again for its containers, so most nodes, which are
-/// shallower, are cloned as fast as the derived `Clone` cloned them. The stack this takes is
-/// bounded by this, not by the depth of the node.
-const RECURSED: usize = 64;
 
 fn clone_node(node: &Node, levels: usize) -> Node {
     match node {

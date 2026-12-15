@@ -5,9 +5,13 @@
 ### Changed
 
 - `Node::Array` holds a `JsonArray` instead of a `Vec<Node>`. `JsonArray` is built `From` a
-  `Vec<Node>` or collected from nodes, derefs to `[Node]`, goes over its elements with
-  `IntoIterator` by value or by reference, and gives the vector back with `into_vec`. A node
-  built in a program as `Node::Array(elements)` is built as `Node::Array(elements.into())`.
+  `Vec<Node>` or collected from nodes, and has `get`, `iter`, `len` and `is_empty` of its own,
+  as `JsonObject` has, so `array.get(i)` gives a `&Node` whether or not `Elements` is in scope.
+  It derefs to `[Node]`, goes over its elements with `IntoIterator` by value or by reference,
+  and gives the vector back with `into_vec`. It cannot be changed in place, as a `JsonObject`
+  cannot: a program that pushed to or changed the vector of an array builds the vector and then
+  the array, as in `Node::Array(elements.into())`, or takes it apart with `into_vec` first.
+  `Elements` is no longer implemented for `Vec<Node>`.
 - A run goes at most 128 `lazy` decoders deep along one chain of calls, as the Raoh
   Specification's `evaluation.md` fixes. A run that would enter the 129th stops there, before
   that `lazy` builds or runs its decoder, and reports the limit and the path of the `lazy` it did

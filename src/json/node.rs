@@ -69,6 +69,29 @@ impl Input for Node {
 pub struct JsonArray(Vec<Node>);
 
 impl JsonArray {
+    /// The element at `index`.
+    ///
+    /// This, and not [`Elements::get`], is what `array.get(index)` calls, whether or not
+    /// [`Elements`] is in scope.
+    pub fn get(&self, index: usize) -> Option<&Node> {
+        self.0.get(index)
+    }
+
+    /// The elements in order.
+    pub fn iter(&self) -> std::slice::Iter<'_, Node> {
+        self.0.iter()
+    }
+
+    /// How many elements there are.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The elements.
     pub fn as_slice(&self) -> &[Node] {
         &self.0
@@ -120,21 +143,11 @@ impl<'a> IntoIterator for &'a JsonArray {
 
 impl Elements for JsonArray {
     fn len(&self) -> usize {
-        self.0.len()
+        JsonArray::len(self)
     }
 
     fn get(&self, index: usize) -> Option<&Json> {
-        self.0.get(index).map(|v| v as &Json)
-    }
-}
-
-impl Elements for Vec<Node> {
-    fn len(&self) -> usize {
-        self.as_slice().len()
-    }
-
-    fn get(&self, index: usize) -> Option<&Json> {
-        self.as_slice().get(index).map(|v| v as &Json)
+        JsonArray::get(self, index).map(|v| v as &Json)
     }
 }
 
