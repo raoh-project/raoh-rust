@@ -96,7 +96,7 @@ impl<D: Decoder<Json>> Decoder<Json> for ListDecoder<D> {
         let mut values = Vec::with_capacity(items.len());
         let mut issues = Issues::new();
         for i in 0..items.len() {
-            let item = items.element(i);
+            let item = items.at(i);
             if let Some(value) = gather(&mut issues, self.element.decode_at(item, &path.index(i)))?
             {
                 values.push(value);

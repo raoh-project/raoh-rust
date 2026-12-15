@@ -2,13 +2,16 @@
 
 use crate::issue::Issues;
 use crate::message::MessageResolver;
+use crate::nest::{deeper, shown};
 use crate::value::float::{float_message, float_same};
 use crate::{Date, DateTime, Decimal, Instant, OffsetDateTime, Time, Uri, Uuid};
-use serde_json::{Map, Value};
+use serde::{Serialize, Serializer};
+use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::ops::Deref;
 
 /// A value of an issue's metadata, typed as the value model of the Raoh Specification types it.
 ///
@@ -18,6 +21,10 @@ use std::hash::{Hash, Hasher};
 /// `1.50` are different decimals.
 ///
 /// [`Display`](fmt::Display) writes the message form a message template fills a placeholder with.
+///
+/// A list, a record or issues can be nested as deeply as a program builds them. Dropping,
+/// cloning, comparing, hashing and writing one take no more of the thread's stack for a deeper
+/// one, and `Debug` writes 32 levels of them, and `..` in place of what is below them.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum MetaValue {
@@ -50,9 +57,9 @@ pub enum MetaValue {
     /// An instant.
     Instant(Instant),
     /// A list of values.
-    List(Vec<MetaValue>),
+    List(MetaList),
     /// Named values, such as each candidate `one_of_failed` lists.
-    Record(BTreeMap<String, MetaValue>),
+    Record(MetaRecord),
     /// The issues of a failed decode, such as a candidate's.
     Issues(Issues),
 }
@@ -77,7 +84,7 @@ impl MetaValue {
     /// The elements, if this is a [`List`](Self::List).
     pub fn as_list(&self) -> Option<&[MetaValue]> {
         match self {
-            MetaValue::List(items) => Some(items),
+            MetaValue::List(items) => Some(&items[..]),
             _ => None,
         }
     }
@@ -87,26 +94,72 @@ impl MetaValue {
     /// Numbers that JSON writes exactly are numbers; a float that is not finite is the text
     /// `NaN`, `Infinity` or `-Infinity`, and a decimal is its text, so that no digit or scale is
     /// lost. Temporal values, UUIDs and URIs are their text.
+    ///
+    /// A `serde_json::Value` goes one call deeper for each level when it is dropped or written,
+    /// so a value nested deeper than the stack holds is better written straight to text, with
+    /// `serde_json::to_string` of the issues that hold it.
     pub fn to_json_with(&self, resolver: &(impl MessageResolver + ?Sized)) -> Value {
-        match self {
-            MetaValue::Bool(b) => Value::Bool(*b),
-            MetaValue::Int(n) => Value::from(*n),
-            MetaValue::UInt(n) => Value::from(*n),
-            MetaValue::Float32(v) => float_json(f64::from(*v), || float_message(*v)),
-            MetaValue::Float64(v) => float_json(*v, || float_message(*v)),
-            MetaValue::List(items) => {
-                Value::Array(items.iter().map(|v| v.to_json_with(resolver)).collect())
+        to_json(&JsonOf(self, resolver))
+    }
+}
+
+/// `value` as JSON. Nothing Raoh writes as JSON has a key that is not a string, the one thing
+/// `serde_json` refuses.
+pub(crate) fn to_json(value: &impl Serialize) -> Value {
+    serde_json::to_value(value).expect("Raoh writes only string keys")
+}
+
+/// A value of Raoh's written as JSON, with the messages of any issues in it written by the
+/// resolver: what `to_json_with` gives, and what `Serialize` writes with English messages.
+pub(crate) struct JsonOf<'a, T: ?Sized, R: ?Sized>(pub &'a T, pub &'a R);
+
+impl<R: MessageResolver + ?Sized> Serialize for JsonOf<'_, MetaValue, R> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let JsonOf(value, resolver) = *self;
+        match value {
+            MetaValue::Bool(b) => serializer.serialize_bool(*b),
+            MetaValue::Int(n) => serializer.serialize_i64(*n),
+            MetaValue::UInt(n) => serializer.serialize_u64(*n),
+            MetaValue::Float32(v) => {
+                float_json(f64::from(*v), || float_message(*v)).serialize(serializer)
             }
-            MetaValue::Record(fields) => Value::Object(
-                fields
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.to_json_with(resolver)))
-                    .collect::<Map<String, Value>>(),
-            ),
-            MetaValue::Issues(issues) => issues.to_json_with(resolver),
-            other => Value::String(other.to_string()),
+            MetaValue::Float64(v) => float_json(*v, || float_message(*v)).serialize(serializer),
+            MetaValue::List(items) => {
+                deeper(|| serializer.collect_seq(items.iter().map(|v| JsonOf(v, resolver))))
+            }
+            MetaValue::Record(fields) => {
+                deeper(|| JsonOf(&**fields, resolver).serialize(serializer))
+            }
+            MetaValue::Issues(issues) => deeper(|| JsonOf(issues, resolver).serialize(serializer)),
+            other => serializer.collect_str(other),
         }
     }
+}
+
+/// Named values as a JSON object, as a record and an issue's metadata are written.
+impl<R: MessageResolver + ?Sized> Serialize for JsonOf<'_, BTreeMap<String, MetaValue>, R> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let JsonOf(fields, resolver) = *self;
+        serializer.collect_map(fields.iter().map(|(k, v)| (k, JsonOf(v, resolver))))
+    }
+}
+
+/// `items` between `open` and `close`, each written by `write`, separated by `, `.
+fn joined<T>(
+    f: &mut fmt::Formatter<'_>,
+    open: &str,
+    items: impl Iterator<Item = T>,
+    close: &str,
+    write: impl Fn(&mut fmt::Formatter<'_>, T) -> fmt::Result,
+) -> fmt::Result {
+    f.write_str(open)?;
+    for (i, item) in items.enumerate() {
+        if i > 0 {
+            f.write_str(", ")?;
+        }
+        write(f, item)?;
+    }
+    f.write_str(close)
 }
 
 /// A finite float as the JSON number its message form writes, which reads back as the same
@@ -141,27 +194,14 @@ impl fmt::Display for MetaValue {
             MetaValue::DateTime(d) => write!(f, "{d}"),
             MetaValue::OffsetDateTime(d) => write!(f, "{d}"),
             MetaValue::Instant(i) => write!(f, "{i}"),
-            MetaValue::List(items) => {
-                f.write_str("[")?;
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{item}")?;
-                }
-                f.write_str("]")
-            }
+            MetaValue::List(items) => deeper(|| joined(f, "[", items.iter(), "]", |f, v| v.fmt(f))),
             MetaValue::Record(fields) => {
-                f.write_str("{")?;
-                for (i, (k, v)) in fields.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{k}={v}")?;
-                }
-                f.write_str("}")
+                deeper(|| joined(f, "{", fields.iter(), "}", |f, (k, v)| write!(f, "{k}={v}")))
             }
-            MetaValue::Issues(issues) => write!(f, "[{}]", issues.to_string().replace('\n', ", ")),
+            // The lines `Issues` writes, on one line: an issue writes no line break of its own.
+            MetaValue::Issues(issues) => {
+                deeper(|| joined(f, "[", issues.iter(), "]", |f, issue| issue.fmt(f)))
+            }
         }
     }
 }
@@ -193,6 +233,166 @@ impl PartialEq for MetaValue {
 }
 
 impl Eq for MetaValue {}
+
+/// The values of a [`MetaValue::List`], in order.
+#[derive(Default)]
+pub struct MetaList(Vec<MetaValue>);
+
+impl MetaList {
+    /// The values, owned.
+    pub fn into_vec(mut self) -> Vec<MetaValue> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl From<Vec<MetaValue>> for MetaList {
+    fn from(items: Vec<MetaValue>) -> Self {
+        Self(items)
+    }
+}
+
+impl FromIterator<MetaValue> for MetaList {
+    fn from_iter<I: IntoIterator<Item = MetaValue>>(items: I) -> Self {
+        Self(items.into_iter().collect())
+    }
+}
+
+impl Deref for MetaList {
+    type Target = [MetaValue];
+
+    fn deref(&self) -> &[MetaValue] {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a MetaList {
+    type Item = &'a MetaValue;
+    type IntoIter = std::slice::Iter<'a, MetaValue>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Drop for MetaList {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            deeper(|| self.0.clear());
+        }
+    }
+}
+
+impl Clone for MetaList {
+    fn clone(&self) -> Self {
+        deeper(|| Self(self.0.clone()))
+    }
+}
+
+impl PartialEq for MetaList {
+    fn eq(&self, other: &Self) -> bool {
+        deeper(|| self.0 == other.0)
+    }
+}
+
+impl Eq for MetaList {}
+
+impl Hash for MetaList {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        deeper(|| self.0.hash(state));
+    }
+}
+
+/// Written as the `Debug` of a `Vec` writes it, for 32 levels.
+impl fmt::Debug for MetaList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        shown(
+            f,
+            !self.0.is_empty(),
+            |f| f.debug_list().entries(&self.0).finish(),
+            |f| f.debug_list().finish_non_exhaustive(),
+        )
+    }
+}
+
+/// The named values of a [`MetaValue::Record`], in the order of their names.
+#[derive(Default)]
+pub struct MetaRecord(BTreeMap<String, MetaValue>);
+
+impl MetaRecord {
+    /// The named values, owned.
+    pub fn into_map(mut self) -> BTreeMap<String, MetaValue> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl From<BTreeMap<String, MetaValue>> for MetaRecord {
+    fn from(fields: BTreeMap<String, MetaValue>) -> Self {
+        Self(fields)
+    }
+}
+
+impl FromIterator<(String, MetaValue)> for MetaRecord {
+    fn from_iter<I: IntoIterator<Item = (String, MetaValue)>>(fields: I) -> Self {
+        Self(fields.into_iter().collect())
+    }
+}
+
+impl Deref for MetaRecord {
+    type Target = BTreeMap<String, MetaValue>;
+
+    fn deref(&self) -> &BTreeMap<String, MetaValue> {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a MetaRecord {
+    type Item = (&'a String, &'a MetaValue);
+    type IntoIter = std::collections::btree_map::Iter<'a, String, MetaValue>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Drop for MetaRecord {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            deeper(|| self.0.clear());
+        }
+    }
+}
+
+impl Clone for MetaRecord {
+    fn clone(&self) -> Self {
+        deeper(|| Self(self.0.clone()))
+    }
+}
+
+impl PartialEq for MetaRecord {
+    fn eq(&self, other: &Self) -> bool {
+        deeper(|| self.0 == other.0)
+    }
+}
+
+impl Eq for MetaRecord {}
+
+impl Hash for MetaRecord {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        deeper(|| self.0.hash(state));
+    }
+}
+
+/// Written as the `Debug` of a `BTreeMap` writes it, for 32 levels.
+impl fmt::Debug for MetaRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        shown(
+            f,
+            !self.0.is_empty(),
+            |f| f.debug_map().entries(&self.0).finish(),
+            |f| f.debug_map().finish_non_exhaustive(),
+        )
+    }
+}
 
 impl Hash for MetaValue {
     fn hash<H: Hasher>(&self, state: &mut H) {

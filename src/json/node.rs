@@ -2,12 +2,13 @@
 
 use super::input::{Elements, Input, Json, Members, Number, View, is_number, number_end};
 use crate::issue::Issue;
+use crate::nest::{deeper, shown};
 use crate::{codes, message_keys};
 use arrayvec::ArrayString;
+use std::fmt;
+use std::mem;
 use std::ops::{ControlFlow, Deref};
 use std::str::FromStr;
-
-mod lifecycle;
 
 /// A JSON value as the Raoh Specification's input model has it: every number keeps its lexeme,
 /// and every object its members in the order they were written, with no name twice.
@@ -25,8 +26,9 @@ mod lifecycle;
 /// ```
 ///
 /// A node built in a program can be nested deeper than [`from_str`](super::from_str) reads.
-/// Dropping, cloning and formatting it with `Debug` take no more stack for a deeper node: `Debug`
+/// Dropping and cloning it take no more of the thread's stack for a deeper node, and `Debug`
 /// writes 32 levels of arrays and objects, and `..` in place of what is below them.
+#[derive(Clone, Debug)]
 pub enum Node {
     /// `null`.
     Null,
@@ -69,37 +71,9 @@ impl Input for Node {
 pub struct JsonArray(Vec<Node>);
 
 impl JsonArray {
-    /// The element at `index`.
-    ///
-    /// This, and not [`Elements::get`], is what `array.get(index)` calls, whether or not
-    /// [`Elements`] is in scope.
-    pub fn get(&self, index: usize) -> Option<&Node> {
-        self.0.get(index)
-    }
-
-    /// The elements in order.
-    pub fn iter(&self) -> std::slice::Iter<'_, Node> {
-        self.0.iter()
-    }
-
-    /// How many elements there are.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Whether there are none.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// The elements.
-    pub fn as_slice(&self) -> &[Node] {
-        &self.0
-    }
-
     /// The elements, owned.
     pub fn into_vec(mut self) -> Vec<Node> {
-        std::mem::take(&mut self.0)
+        mem::take(&mut self.0)
     }
 }
 
@@ -143,11 +117,37 @@ impl<'a> IntoIterator for &'a JsonArray {
 
 impl Elements for JsonArray {
     fn len(&self) -> usize {
-        JsonArray::len(self)
+        self.0.len()
     }
 
-    fn get(&self, index: usize) -> Option<&Json> {
-        JsonArray::get(self, index).map(|v| v as &Json)
+    fn element(&self, index: usize) -> Option<&Json> {
+        self.0.get(index).map(|v| v as &Json)
+    }
+}
+
+impl Drop for JsonArray {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            deeper(|| self.0.clear());
+        }
+    }
+}
+
+impl Clone for JsonArray {
+    fn clone(&self) -> Self {
+        deeper(|| Self(self.0.clone()))
+    }
+}
+
+/// Written as the derived `Debug` of a `Vec` writes it, for 32 levels.
+impl fmt::Debug for JsonArray {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        shown(
+            f,
+            !self.0.is_empty(),
+            |f| f.debug_list().entries(&self.0).finish(),
+            |f| f.debug_list().finish_non_exhaustive(),
+        )
     }
 }
 
@@ -282,12 +282,46 @@ impl JsonObject {
     }
 }
 
+impl Drop for JsonObject {
+    fn drop(&mut self) {
+        if !self.members.is_empty() {
+            deeper(|| self.members.clear());
+        }
+    }
+}
+
+impl Clone for JsonObject {
+    fn clone(&self) -> Self {
+        deeper(|| Self {
+            members: self.members.clone(),
+            by_name: self.by_name.clone(),
+        })
+    }
+}
+
+/// Written as the derived `Debug` writes it, for 32 levels.
+impl fmt::Debug for JsonObject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        shown(
+            f,
+            !self.members.is_empty(),
+            |f| {
+                f.debug_struct("JsonObject")
+                    .field("members", &self.members)
+                    .field("by_name", &self.by_name)
+                    .finish()
+            },
+            |f| f.debug_struct("JsonObject").finish_non_exhaustive(),
+        )
+    }
+}
+
 impl Members for JsonObject {
     fn len(&self) -> usize {
         JsonObject::len(self)
     }
 
-    fn get(&self, name: &str) -> Option<&Json> {
+    fn member(&self, name: &str) -> Option<&Json> {
         JsonObject::get(self, name).map(|v| v as &Json)
     }
 

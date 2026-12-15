@@ -5,7 +5,7 @@
 use raoh::json::prelude::*;
 use raoh::json::{Elements, Input, View};
 
-/// An array of `items` whose `get` gives nothing at `gap`, though `gap` is below `len`.
+/// An array of `items` whose `element` gives nothing at `gap`, though `gap` is below `len`.
 struct Gapped {
     items: Vec<Value>,
     gap: usize,
@@ -16,7 +16,7 @@ impl Elements for Gapped {
         self.items.len()
     }
 
-    fn get(&self, index: usize) -> Option<&Json> {
+    fn element(&self, index: usize) -> Option<&Json> {
         if index == self.gap {
             None
         } else {
@@ -32,7 +32,7 @@ impl Input for Gapped {
 }
 
 #[test]
-#[should_panic(expected = "Elements::get gave nothing at index 1, below len 3")]
+#[should_panic(expected = "Elements::element gave nothing at index 1, below len 3")]
 fn a_list_panics_at_the_gap_rather_than_read_the_next_element_at_its_index() {
     let input = Gapped {
         items: vec![json!(1), json!(2), json!("x")],
@@ -42,7 +42,7 @@ fn a_list_panics_at_the_gap_rather_than_read_the_next_element_at_its_index() {
 }
 
 #[test]
-#[should_panic(expected = "Elements::get gave nothing at index 0, below len 2")]
+#[should_panic(expected = "Elements::element gave nothing at index 0, below len 2")]
 fn iter_panics_at_the_gap_rather_than_pass_over_it() {
     let input = Gapped {
         items: vec![json!(1), json!(2)],

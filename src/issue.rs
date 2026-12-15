@@ -1,11 +1,12 @@
 //! What a failed decode reports.
 
 use crate::message::{MessageResolver, Messages};
-use crate::meta::MetaValue;
+use crate::meta::{JsonOf, MetaValue, to_json};
+use crate::nest::{deeper, shown};
 use crate::path::{Path, Pointer, write_for_log};
 use indexmap::IndexMap;
-use serde::ser::{Serialize, SerializeSeq, Serializer};
-use serde_json::{Map, Value};
+use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -155,18 +156,26 @@ impl Issue {
     /// The issue as a JSON object of `path`, `code`, `message` and `meta`, with the message written
     /// by `resolver`.
     pub fn to_json_with(&self, resolver: &(impl MessageResolver + ?Sized)) -> Value {
-        let mut object = Map::new();
-        object.insert("path".into(), self.inner.path.to_string().into());
-        object.insert("code".into(), self.code().into());
-        object.insert("message".into(), self.message_with(resolver).into());
-        let meta: Map<String, Value> = self
-            .inner
-            .meta
-            .iter()
-            .map(|(k, v)| (k.clone(), v.to_json_with(resolver)))
-            .collect();
-        object.insert("meta".into(), Value::Object(meta));
-        Value::Object(object)
+        to_json(&JsonOf(self, resolver))
+    }
+}
+
+impl<R: MessageResolver + ?Sized> Serialize for JsonOf<'_, Issue, R> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let JsonOf(issue, resolver) = *self;
+        let mut object = serializer.serialize_map(Some(4))?;
+        object.serialize_entry("path", &issue.inner.path.to_string())?;
+        object.serialize_entry("code", issue.code())?;
+        object.serialize_entry("message", &issue.message_with(resolver))?;
+        object.serialize_entry("meta", &JsonOf(&issue.inner.meta, resolver))?;
+        object.end()
+    }
+}
+
+impl<R: MessageResolver + ?Sized> Serialize for JsonOf<'_, Issues, R> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let JsonOf(issues, resolver) = *self;
+        serializer.collect_seq(issues.iter().map(|issue| JsonOf(issue, resolver)))
     }
 }
 
@@ -188,14 +197,14 @@ impl std::error::Error for Issue {}
 /// [`Issues::to_json`] writes each issue.
 impl Serialize for Issue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.to_json_with(Messages::english()).serialize(serializer)
+        JsonOf(self, Messages::english()).serialize(serializer)
     }
 }
 
 /// Every issue a decode found, in the order it found them.
 ///
 /// A decode that fails returns at least one issue.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Default)]
 pub struct Issues(Vec<Issue>);
 
 impl Issues {
@@ -230,16 +239,17 @@ impl Issues {
     }
 
     /// Adds every issue of `other` at the end.
-    pub fn merge(&mut self, other: Issues) {
-        self.0.extend(other.0);
+    pub fn merge(&mut self, mut other: Issues) {
+        self.0.append(&mut other.0);
     }
 
     /// These issues read as relative to `prefix`.
-    pub fn rebase(self, prefix: &Path<'_>) -> Self {
+    pub fn rebase(mut self, prefix: &Path<'_>) -> Self {
         if prefix.is_root() {
             return self;
         }
-        Self(self.0.into_iter().map(|i| i.rebase(prefix)).collect())
+        let issues = std::mem::take(&mut self.0);
+        Self(issues.into_iter().map(|i| i.rebase(prefix)).collect())
     }
 
     /// The English messages grouped by the JSON Pointer of their path, in the order each path
@@ -272,7 +282,43 @@ impl Issues {
 
     /// As [`to_json`](Self::to_json), with the messages written by `resolver`.
     pub fn to_json_with(&self, resolver: &(impl MessageResolver + ?Sized)) -> Value {
-        Value::Array(self.0.iter().map(|i| i.to_json_with(resolver)).collect())
+        to_json(&JsonOf(self, resolver))
+    }
+}
+
+/// Issues can hold issues, through their metadata, as deeply as a program nests them; dropping,
+/// cloning, comparing and writing them with `Debug` go down them as [`MetaValue`] does.
+impl Drop for Issues {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            deeper(|| self.0.clear());
+        }
+    }
+}
+
+impl Clone for Issues {
+    fn clone(&self) -> Self {
+        deeper(|| Self(self.0.clone()))
+    }
+}
+
+impl PartialEq for Issues {
+    fn eq(&self, other: &Self) -> bool {
+        deeper(|| self.0 == other.0)
+    }
+}
+
+impl Eq for Issues {}
+
+/// Written as the derived `Debug` writes it, for 32 levels.
+impl fmt::Debug for Issues {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        shown(
+            f,
+            !self.0.is_empty(),
+            |f| f.debug_tuple("Issues").field(&self.0).finish(),
+            |f| f.debug_tuple("Issues").finish_non_exhaustive(),
+        )
     }
 }
 
@@ -304,8 +350,8 @@ impl IntoIterator for Issues {
     type Item = Issue;
     type IntoIter = std::vec::IntoIter<Issue>;
 
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
+    fn into_iter(mut self) -> Self::IntoIter {
+        std::mem::take(&mut self.0).into_iter()
     }
 }
 
@@ -335,11 +381,7 @@ impl std::error::Error for Issues {}
 /// Written as [`Issues::to_json`] writes them.
 impl Serialize for Issues {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for issue in &self.0 {
-            seq.serialize_element(issue)?;
-        }
-        seq.end()
+        JsonOf(self, Messages::english()).serialize(serializer)
     }
 }
 

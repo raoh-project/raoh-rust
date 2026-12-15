@@ -5,13 +5,25 @@
 ### Changed
 
 - `Node::Array` holds a `JsonArray` instead of a `Vec<Node>`. `JsonArray` is built `From` a
-  `Vec<Node>` or collected from nodes, and has `get`, `iter`, `len` and `is_empty` of its own,
-  as `JsonObject` has, so `array.get(i)` gives a `&Node` whether or not `Elements` is in scope.
-  It derefs to `[Node]`, goes over its elements with `IntoIterator` by value or by reference,
-  and gives the vector back with `into_vec`. It cannot be changed in place, as a `JsonObject`
-  cannot: a program that pushed to or changed the vector of an array builds the vector and then
-  the array, as in `Node::Array(elements.into())`, or takes it apart with `into_vec` first.
-  `Elements` is no longer implemented for `Vec<Node>`.
+  `Vec<Node>` or collected from nodes. It derefs to `[Node]`, goes over its elements with
+  `IntoIterator` by value or by reference, and gives the vector back with `into_vec`. It cannot
+  be changed in place, as a `JsonObject` cannot: a program that pushed to or changed the vector
+  of an array builds the vector and then the array, as in `Node::Array(elements.into())`, or
+  takes it apart with `into_vec` first. `Elements` is no longer implemented for `Vec<Node>`.
+- `MetaValue::List` holds a `MetaList` instead of a `Vec<MetaValue>`, and `MetaValue::Record` a
+  `MetaRecord` instead of a `BTreeMap<String, MetaValue>`. Each is built `From` the collection it
+  replaces or collected, derefs to a slice or the map, and gives the collection back with
+  `into_vec` or `into_map`. `MetaValue::from` a vector or an array, and collecting pairs into a
+  `MetaValue`, build them as before.
+- `Elements::get` is `Elements::element`, and `Members::get` is `Members::member`. A type that
+  has a `get` of its own, or derefs to one that has, as `JsonArray`, `JsonObject` and
+  `serde_json`'s `Vec<Value>` and `Map` do, gave its own `get` or the trait's depending on whether
+  the trait was in scope, and the two give different types. An implementation of either trait
+  renames its `get`.
+- The crate depends on `stacker`, which builds `psm` with a C compiler. Going down a nested
+  value, as dropping, cloning, comparing, hashing and writing one do, goes on on more stack when
+  the thread's runs low. On a target `stacker` cannot give more stack on, it goes on the thread's
+  stack, as before.
 - A run goes at most 128 `lazy` decoders deep along one chain of calls, as the Raoh
   Specification's `evaluation.md` fixes. A run that would enter the 129th stops there, before
   that `lazy` builds or runs its decoder, and reports the limit and the path of the `lazy` it did
@@ -44,13 +56,16 @@
 
 ### Fixed
 
-- Dropping, cloning or formatting with `Debug` a `Node`, `JsonArray` or `JsonObject` nested
-  deeper than `from_str` reads, which a program can build, takes no more stack for a deeper one.
-  Each went one call deeper for each level, and a node nested 100000 deep overflowed the stack:
-  dropping it after a run had stopped in it aborted the process. `Debug` writes 32 levels of
-  arrays and objects, and `..` in place of what is below them; above that it writes what the
-  derived `Debug` wrote.
-- A `list` over an `Elements` whose `get` gives nothing at an index below `len` panics there,
+- A `Node` nested deeper than `from_str` reads, which a program can build, and a `MetaValue` or
+  `Issues` nested as deeply, are dropped, cloned, compared, hashed and written whole, with
+  `Display`, `Serialize` and `to_json`, however deep they go. Each operation went one call deeper
+  on the thread's stack for each level, and a value nested 100000 deep overflowed it: dropping a
+  node after a run had stopped in it aborted the process. `Debug` writes 32 levels of arrays,
+  objects, lists, records and issues, and `..` in place of what is below them; above that it
+  writes what the derived `Debug` wrote. `to_json` gives a `serde_json::Value`, which
+  `serde_json` drops one call deeper for each level; `serde_json::to_string` of the issues writes
+  them without building one.
+- A `list` over an `Elements` whose `element` gives nothing at an index below `len` panics there,
   naming the index, and so does `iter`. They passed over that index, so every later element was
   decoded at the index before its own and its issues named the wrong element, and the list came
   out shorter than the array with nothing reported. A list reads each element at its own index.

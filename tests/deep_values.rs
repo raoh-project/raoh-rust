@@ -1,11 +1,14 @@
-//! A `Node` can be nested as deeply as a program builds it, deeper than `from_str` reads. Dropping
-//! it, cloning it and formatting it with `Debug` take no more stack for a deeper node. Each test
-//! runs on a thread whose stack is far smaller than the default, so that an implementation that
-//! goes one call deeper for each level cannot pass by fitting into a large stack.
+//! A `Node` and a `MetaValue` can be nested as deeply as a program builds them, deeper than
+//! `from_str` reads. Dropping, cloning, comparing, hashing and writing one take no more of the
+//! thread's stack for a deeper one, and `Debug` writes 32 levels. Each test runs on a thread whose
+//! stack is far smaller than the default, so that an implementation that goes one call deeper for
+//! each level on that stack cannot pass by fitting into a large one.
 
-use raoh::DecodeError;
 use raoh::json::prelude::*;
 use raoh::json::{JsonArray, JsonObject, Node};
+use raoh::{DecodeError, Issue, Issues, MetaValue};
+use std::collections::BTreeMap;
+use std::hash::{BuildHasher, RandomState};
 
 const DEEP: usize = 10_000;
 
@@ -327,22 +330,194 @@ fn an_array_reads_as_its_elements() {
     let decoded = i64().list().decode(&Node::Array(array.clone()));
     assert_eq!(decoded, Ok(vec![1, 2]));
     let collected: JsonArray = array.iter().cloned().collect();
-    assert_eq!(collected.as_slice().len(), 2);
+    assert_eq!(collected.len(), 2);
     assert!(JsonArray::default().is_empty());
 }
 
-/// `get` on an array gives a node whether or not `Elements`, whose `get` gives a `Json`, is in
-/// scope.
+/// `get` on an array is the slice's, and gives a node, whether or not `Elements`, whose
+/// `element` gives a `Json`, is in scope.
 mod with_elements_in_scope {
     use raoh::json::{Elements, JsonArray, Node};
 
     #[test]
     fn get_on_an_array_gives_a_node() {
-        let array: JsonArray = vec![Node::Bool(true)].into();
-        let element: Option<&Node> = array.get(0);
+        let array: JsonArray = vec![Node::Null, Node::Bool(true)].into();
+        let element: Option<&Node> = array.get(1);
         assert!(matches!(element, Some(Node::Bool(true))));
-        let len: usize = array.len();
-        assert_eq!(len, Elements::len(&array));
-        assert!(Elements::get(&array, 1).is_none());
+        assert_eq!(array.len(), Elements::len(&array));
+        assert!(array.element(1).is_some());
+        assert!(array.element(2).is_none());
     }
+}
+
+/// A list holding `inner` and a value beside it.
+fn list(inner: MetaValue) -> MetaValue {
+    MetaValue::List(vec![inner, MetaValue::Bool(true)].into())
+}
+
+/// A record holding `inner` and a value beside it.
+fn record(inner: MetaValue) -> MetaValue {
+    let fields = [("next".to_owned(), inner), ("n".to_owned(), 1.into())];
+    MetaValue::Record(BTreeMap::from(fields).into())
+}
+
+/// Issues of one issue whose metadata holds `inner`.
+fn issues(inner: MetaValue) -> MetaValue {
+    MetaValue::Issues(Issue::new("deep").with_meta("next", inner).into())
+}
+
+/// `levels` of `around`, with `bottom` at the bottom.
+fn nested_meta(
+    levels: usize,
+    bottom: i64,
+    around: impl Fn(usize, MetaValue) -> MetaValue,
+) -> MetaValue {
+    (0..levels).fold(MetaValue::Int(bottom), |inner, level| around(level, inner))
+}
+
+/// Values `levels` deep of lists alone, records alone, issues alone, and the three in turn, so
+/// that each of the three is gone down on its own.
+fn metas(levels: usize, bottom: i64) -> [MetaValue; 4] {
+    [
+        nested_meta(levels, bottom, |_, inner| list(inner)),
+        nested_meta(levels, bottom, |_, inner| record(inner)),
+        nested_meta(levels, bottom, |_, inner| issues(inner)),
+        nested_meta(levels, bottom, |level, inner| match level % 3 {
+            0 => list(inner),
+            1 => record(inner),
+            _ => issues(inner),
+        }),
+    ]
+}
+
+/// Values `levels` deep of lists alone, records alone, and the two in turn: what `Display` writes
+/// and `Hash` hashes all of, which they do not of issues.
+fn written(levels: usize, bottom: i64) -> [MetaValue; 3] {
+    [
+        nested_meta(levels, bottom, |_, inner| list(inner)),
+        nested_meta(levels, bottom, |_, inner| record(inner)),
+        nested_meta(levels, bottom, |level, inner| match level % 2 {
+            0 => list(inner),
+            _ => record(inner),
+        }),
+    ]
+}
+
+#[test]
+fn a_deep_meta_value_is_dropped() {
+    on_a_small_stack(|| {
+        for value in metas(DEEP, 0) {
+            drop(Issues::from(Issue::new("deep").with_meta("next", value)));
+        }
+    });
+}
+
+#[test]
+fn a_deep_meta_value_is_cloned_compared_and_hashed_whole() {
+    on_a_small_stack(|| {
+        for (value, other) in metas(DEEP, 0).into_iter().zip(metas(DEEP, 1)) {
+            let clone = value.clone();
+            assert!(clone == value);
+            assert!(other != value);
+            let issues = Issues::from(Issue::new("deep").with_meta("next", value));
+            assert!(issues.clone() == issues);
+        }
+        let hashes = RandomState::new();
+        for (value, other) in written(DEEP, 0).into_iter().zip(written(DEEP, 1)) {
+            assert_eq!(hashes.hash_one(value.clone()), hashes.hash_one(&value));
+            assert_ne!(hashes.hash_one(other), hashes.hash_one(&value));
+        }
+    });
+}
+
+#[test]
+fn a_deep_meta_value_is_written_whole() {
+    on_a_small_stack(|| {
+        let [lists, records, both] = written(DEEP, 0);
+        let text = lists.to_string();
+        assert_eq!(text, "[".repeat(DEEP) + "0" + &", true]".repeat(DEEP));
+        let text = records.to_string();
+        assert_eq!(text, "{n=1, next=".repeat(DEEP) + "0" + &"}".repeat(DEEP));
+        let text = both.to_string();
+        assert!(text.starts_with(&"{n=1, next=[".repeat(DEEP / 2)));
+        assert!(text.ends_with(&", true]}".repeat(DEEP / 2)));
+
+        let json = |value| {
+            let issues = Issues::from(Issue::new("deep").with_meta("next", value));
+            let json = serde_json::to_string(&issues).unwrap();
+            let around =
+                r#"[{"path":"","code":"deep","message":"validation failed: deep","meta":{"next":"#;
+            json.strip_prefix(around)
+                .unwrap()
+                .strip_suffix("}}]")
+                .unwrap()
+                .to_owned()
+        };
+        let [lists, records, issues, all] = metas(DEEP, 0);
+        assert_eq!(json(lists), "[".repeat(DEEP) + "0" + &",true]".repeat(DEEP));
+        let record = r#"{"n":1,"next":"#;
+        assert_eq!(json(records), record.repeat(DEEP) + "0" + &"}".repeat(DEEP));
+        assert_eq!(json(issues).matches(r#""code":"deep""#).count(), DEEP);
+        assert_eq!(json(all).matches(r#""code":"deep""#).count(), DEEP / 3);
+    });
+}
+
+#[test]
+fn issues_whose_messages_write_the_issues_below_them_are_written_whole() {
+    // Each message writes the issues its `min` holds, and so on down: a message is built as a
+    // string, each holding all below it, so these are fewer levels than the others.
+    const LEVELS: usize = DEEP / 10;
+    on_a_small_stack(|| {
+        let value = nested_meta(LEVELS, 0, |_, inner| {
+            MetaValue::Issues(
+                Issue::new(raoh::codes::TOO_SHORT)
+                    .with_meta("min", inner)
+                    .into(),
+            )
+        });
+        let text = value.to_string();
+        assert_eq!(text.matches("(root): must be at least ").count(), LEVELS);
+        assert!(text.ends_with(&("0".to_owned() + &" characters]".repeat(LEVELS))));
+    });
+}
+
+#[test]
+fn a_meta_value_is_written_as_json_with_its_issues() {
+    let value = metas(4, 0).into_iter().last().unwrap();
+    let issues = Issues::from(Issue::new("deep").with_meta("next", value));
+    assert_eq!(
+        serde_json::to_value(&issues).unwrap(),
+        serde_json::json!([{
+            "path": "",
+            "code": "deep",
+            "message": "validation failed: deep",
+            "meta": {"next": [[{
+                "path": "",
+                "code": "deep",
+                "message": "validation failed: deep",
+                "meta": {"next": {"n": 1, "next": [0, true]}}
+            }], true]}
+        }])
+    );
+    assert_eq!(serde_json::to_value(&issues).unwrap(), issues.to_json());
+}
+
+#[test]
+fn debug_writes_32_levels_of_a_meta_value() {
+    let shown = |value: &MetaValue| (format!("{value:?}"), format!("{value:#?}"));
+    on_a_small_stack(move || {
+        for (deep, shallower) in metas(DEEP, 0).iter().zip(&metas(40, 0)) {
+            assert_eq!(shown(deep), shown(shallower));
+            assert!(shown(deep).0.contains(".."));
+        }
+        let [lists, ..] = written(2, 0);
+        assert_eq!(
+            format!("{lists:?}"),
+            "List([List([Int(0), Bool(true)]), Bool(true)])"
+        );
+        let [lists, ..] = written(32, 0);
+        assert!(!format!("{lists:?}").contains(".."));
+        let [lists, ..] = written(33, 0);
+        assert_eq!(format!("{lists:?}").matches("[..]").count(), 1);
+    });
 }

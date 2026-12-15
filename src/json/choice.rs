@@ -245,7 +245,7 @@ impl<V: Variants> Decoder<Json> for Discriminate<V> {
         let at = path.key(&self.tag_field);
         let tag = match input.view() {
             View::Object(members) => {
-                let member = members.get(&self.tag_field).unwrap_or(missing());
+                let member = members.member(&self.tag_field).unwrap_or(missing());
                 string().decode_at(member, &at)?
             }
             _ => return Err(type_mismatch(&at, "object", input).into()),
