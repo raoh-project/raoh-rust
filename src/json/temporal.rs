@@ -3,6 +3,7 @@ use super::steps::Steps;
 use super::string::StringDecoder;
 use crate::decoder::Decoder;
 use crate::error::DecodeError;
+use crate::internal::INTERNAL;
 use crate::issue::Issue;
 use crate::meta::MetaValue;
 use crate::path::Path;
@@ -48,9 +49,10 @@ impl<T: Chronological> Decoder<Json> for TemporalDecoder<T> {
 
     fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<T, DecodeError> {
         let text = self.string.decode_at(input, path)?;
-        let value = T::read(&text).ok_or_else(|| {
-            self.steps
-                .base_issue(Issue::at_path(path, codes::INVALID_FORMAT).with_message_key(T::KEY))
+        let value = T::read(&text, INTERNAL).ok_or_else(|| {
+            self.steps.base_issue(
+                Issue::at_path(path, codes::INVALID_FORMAT).with_message_key(T::key(INTERNAL)),
+            )
         })?;
         Ok(self.steps.run(value, path)?)
     }

@@ -3,6 +3,7 @@ use super::{missing, type_mismatch};
 use crate::codes;
 use crate::decoder::Decoder;
 use crate::error::{DecodeError, gather};
+use crate::internal::{INTERNAL, Internal};
 use crate::issue::{Issue, Issues};
 use crate::path::Path;
 use crate::presence::Presence;
@@ -57,7 +58,7 @@ impl<F: FieldSet> Decoder<Json> for Object<F> {
     type Output = F::Output;
 
     fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<F::Output, DecodeError> {
-        self.0.decode_fields(input, path)
+        self.0.decode_fields(input, path, INTERNAL)
     }
 }
 
@@ -73,7 +74,7 @@ impl<F: FieldSet> Object<F> {
     pub fn strict(self) -> Strict<F> {
         let mut names = Vec::new();
         assert!(
-            self.0.member_names(&mut names),
+            self.0.member_names(&mut names, INTERNAL),
             "a strict object cannot have a flat field: which members it reads cannot be told"
         );
         let known = names.into_iter().map(str::to_owned).collect();
@@ -95,7 +96,7 @@ impl<F: FieldSet> Decoder<Json> for Strict<F> {
     type Output = F::Output;
 
     fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<F::Output, DecodeError> {
-        let result = self.fields.decode_fields(input, path);
+        let result = self.fields.decode_fields(input, path, INTERNAL);
         reject_unknown(result, input, path, &self.known)
     }
 }
@@ -215,12 +216,17 @@ pub trait FieldSet: sealed::Sealed {
 
     /// Reads the fields from `input`, found at `path`.
     #[doc(hidden)]
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, DecodeError>;
+    fn decode_fields(
+        &self,
+        input: &Json,
+        path: &Path<'_>,
+        _: Internal,
+    ) -> Result<Self::Output, DecodeError>;
 
     /// Adds the name of every member the fields read to `names`, and says whether that is all
     /// they read: false when one is flat and reads the whole input.
     #[doc(hidden)]
-    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>) -> bool;
+    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>, _: Internal) -> bool;
 
     /// These fields, giving what `f` makes of their value.
     ///
@@ -257,12 +263,12 @@ impl<O> sealed::Sealed for BoxFieldSet<O> {}
 impl<O> FieldSet for BoxFieldSet<O> {
     type Output = O;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<O, DecodeError> {
-        (**self).decode_fields(input, path)
+    fn decode_fields(&self, input: &Json, path: &Path<'_>, _: Internal) -> Result<O, DecodeError> {
+        (**self).decode_fields(input, path, INTERNAL)
     }
 
-    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>) -> bool {
-        (**self).member_names(names)
+    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>, _: Internal) -> bool {
+        (**self).member_names(names, INTERNAL)
     }
 }
 
@@ -278,12 +284,14 @@ impl<F, G> sealed::Sealed for MapFields<F, G> {}
 impl<F: FieldSet, G: Fn(F::Output) -> U, U> FieldSet for MapFields<F, G> {
     type Output = U;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<U, DecodeError> {
-        self.fields.decode_fields(input, path).map(&self.f)
+    fn decode_fields(&self, input: &Json, path: &Path<'_>, _: Internal) -> Result<U, DecodeError> {
+        self.fields
+            .decode_fields(input, path, INTERNAL)
+            .map(&self.f)
     }
 
-    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>) -> bool {
-        self.fields.member_names(names)
+    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>, _: Internal) -> bool {
+        self.fields.member_names(names, INTERNAL)
     }
 }
 
@@ -294,11 +302,16 @@ impl<F> sealed::Sealed for Vec<F> {}
 impl<F: FieldSet> FieldSet for Vec<F> {
     type Output = Vec<F::Output>;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
+    fn decode_fields(
+        &self,
+        input: &Json,
+        path: &Path<'_>,
+        _: Internal,
+    ) -> Result<Self::Output, DecodeError> {
         let mut values = Vec::with_capacity(self.len());
         let mut issues = Issues::new();
         for fields in self {
-            if let Some(value) = gather(&mut issues, fields.decode_fields(input, path))? {
+            if let Some(value) = gather(&mut issues, fields.decode_fields(input, path, INTERNAL))? {
                 values.push(value);
             }
         }
@@ -309,9 +322,10 @@ impl<F: FieldSet> FieldSet for Vec<F> {
         }
     }
 
-    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>) -> bool {
-        self.iter()
-            .fold(true, |all, fields| fields.member_names(names) && all)
+    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>, _: Internal) -> bool {
+        self.iter().fold(true, |all, fields| {
+            fields.member_names(names, INTERNAL) && all
+        })
     }
 }
 
@@ -339,7 +353,12 @@ impl<D> sealed::Sealed for Field<D> {}
 impl<D: Decoder<Json>> FieldSet for Field<D> {
     type Output = D::Output;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<D::Output, DecodeError> {
+    fn decode_fields(
+        &self,
+        input: &Json,
+        path: &Path<'_>,
+        _: Internal,
+    ) -> Result<D::Output, DecodeError> {
         let at = path.key(&self.name);
         match input.view() {
             View::Object(members) => {
@@ -350,7 +369,7 @@ impl<D: Decoder<Json>> FieldSet for Field<D> {
         }
     }
 
-    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>) -> bool {
+    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>, _: Internal) -> bool {
         names.push(&self.name);
         true
     }
@@ -380,7 +399,12 @@ impl<D> sealed::Sealed for OptionalField<D> {}
 impl<D: Decoder<Json>> FieldSet for OptionalField<D> {
     type Output = Option<D::Output>;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
+    fn decode_fields(
+        &self,
+        input: &Json,
+        path: &Path<'_>,
+        _: Internal,
+    ) -> Result<Self::Output, DecodeError> {
         let View::Object(members) = input.view() else {
             return Ok(None);
         };
@@ -390,7 +414,7 @@ impl<D: Decoder<Json>> FieldSet for OptionalField<D> {
             .transpose()
     }
 
-    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>) -> bool {
+    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>, _: Internal) -> bool {
         names.push(&self.name);
         true
     }
@@ -418,7 +442,12 @@ impl<D> sealed::Sealed for PresenceField<D> {}
 impl<D: Decoder<Json>> FieldSet for PresenceField<D> {
     type Output = Presence<D::Output>;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
+    fn decode_fields(
+        &self,
+        input: &Json,
+        path: &Path<'_>,
+        _: Internal,
+    ) -> Result<Self::Output, DecodeError> {
         let View::Object(members) = input.view() else {
             return Ok(Presence::Absent);
         };
@@ -432,7 +461,7 @@ impl<D: Decoder<Json>> FieldSet for PresenceField<D> {
         }
     }
 
-    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>) -> bool {
+    fn member_names<'a>(&'a self, names: &mut Vec<&'a str>, _: Internal) -> bool {
         names.push(&self.name);
         true
     }
@@ -465,11 +494,16 @@ impl<D> sealed::Sealed for Flat<D> {}
 impl<D: Decoder<Json>> FieldSet for Flat<D> {
     type Output = D::Output;
 
-    fn decode_fields(&self, input: &Json, path: &Path<'_>) -> Result<D::Output, DecodeError> {
+    fn decode_fields(
+        &self,
+        input: &Json,
+        path: &Path<'_>,
+        _: Internal,
+    ) -> Result<D::Output, DecodeError> {
         self.0.decode_at(input, path)
     }
 
-    fn member_names<'a>(&'a self, _: &mut Vec<&'a str>) -> bool {
+    fn member_names<'a>(&'a self, _: &mut Vec<&'a str>, _: Internal) -> bool {
         false
     }
 }
@@ -487,10 +521,11 @@ macro_rules! tuple_field_set {
                 &self,
                 input: &Json,
                 path: &Path<'_>,
+                _: Internal,
             ) -> Result<Self::Output, DecodeError> {
                 let mut issues = Issues::new();
                 $(
-                    let $v = gather(&mut issues, self.$idx.decode_fields(input, path))?;
+                    let $v = gather(&mut issues, self.$idx.decode_fields(input, path, INTERNAL))?;
                 )+
                 match ($($v,)+) {
                     ($(Some($v),)+) => Ok(($($v,)+)),
@@ -498,9 +533,9 @@ macro_rules! tuple_field_set {
                 }
             }
 
-            fn member_names<'a>(&'a self, names: &mut Vec<&'a str>) -> bool {
+            fn member_names<'a>(&'a self, names: &mut Vec<&'a str>, _: Internal) -> bool {
                 let mut all = true;
-                $( all &= self.$idx.member_names(names); )+
+                $( all &= self.$idx.member_names(names, INTERNAL); )+
                 all
             }
         }

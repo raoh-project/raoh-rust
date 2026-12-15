@@ -1,6 +1,7 @@
 use crate::codes;
 use crate::decoder::Decoder;
 use crate::error::{DecodeError, Stopped};
+use crate::internal::{INTERNAL, Internal};
 use crate::issue::{Issue, Issues};
 use crate::meta::MetaValue;
 use crate::path::Path;
@@ -47,14 +48,19 @@ pub trait Alternatives<I: ?Sized>: sealed::Sealed<I> {
     /// The first success, the `one_of_failed` issue of every alternative's issues in order, or
     /// the stop of the run.
     #[doc(hidden)]
-    fn first_success(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, DecodeError>;
+    fn first_success(
+        &self,
+        input: &I,
+        path: &Path<'_>,
+        _: Internal,
+    ) -> Result<Self::Output, DecodeError>;
 }
 
 impl<I: ?Sized, A: Alternatives<I>> Decoder<I> for OneOf<A> {
     type Output = A::Output;
 
     fn decode_at(&self, input: &I, path: &Path<'_>) -> Result<A::Output, DecodeError> {
-        self.0.first_success(input, path)
+        self.0.first_success(input, path, INTERNAL)
     }
 }
 
@@ -99,7 +105,12 @@ impl<I: ?Sized, D: Decoder<I>> sealed::Sealed<I> for Vec<D> {}
 impl<I: ?Sized, D: Decoder<I>> Alternatives<I> for Vec<D> {
     type Output = D::Output;
 
-    fn first_success(&self, input: &I, path: &Path<'_>) -> Result<Self::Output, DecodeError> {
+    fn first_success(
+        &self,
+        input: &I,
+        path: &Path<'_>,
+        _: Internal,
+    ) -> Result<Self::Output, DecodeError> {
         let mut failures = Vec::with_capacity(self.len());
         for decoder in self {
             if let Some(value) = try_alternative(decoder.decode_at(input, path), &mut failures)? {
@@ -126,6 +137,7 @@ macro_rules! alternatives {
                 &self,
                 input: &I,
                 path: &Path<'_>,
+                _: Internal,
             ) -> Result<Self::Output, DecodeError> {
                 let mut failures = Vec::new();
                 if let Some(value) =

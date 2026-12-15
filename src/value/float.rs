@@ -1,5 +1,6 @@
 //! Floats as the value model holds them: one NaN, two zeros, and a total order.
 
+use crate::internal::{INTERNAL, Internal};
 use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
@@ -30,50 +31,50 @@ pub trait Float:
 
     /// Whether this is NaN.
     #[doc(hidden)]
-    fn nan(self) -> bool;
+    fn nan(self, _: Internal) -> bool;
 
     /// Whether this is +∞ or -∞.
     #[doc(hidden)]
-    fn infinite(self) -> bool;
+    fn infinite(self, _: Internal) -> bool;
 
     /// Whether the sign bit is set.
     #[doc(hidden)]
-    fn negative_sign(self) -> bool;
+    fn negative_sign(self, _: Internal) -> bool;
 
     /// Compares as [`f64::total_cmp`] does.
     #[doc(hidden)]
-    fn total(self, other: Self) -> Ordering;
+    fn total(self, other: Self, _: Internal) -> Ordering;
 
     /// The bits of the value, with every NaN given the same bits.
     #[doc(hidden)]
-    fn canonical_bits(self) -> u64;
+    fn canonical_bits(self, _: Internal) -> u64;
 
     /// The JSON number rounded to this type once, or `None` when it cannot be read.
     #[doc(hidden)]
-    fn from_number(n: &crate::json::Number<'_>) -> Option<Self>;
+    fn from_number(n: &crate::json::Number<'_>, _: Internal) -> Option<Self>;
 }
 
 impl Float for f32 {
     const EXPECTED: &'static str = "float";
     const ZERO: Self = 0.0;
 
-    fn nan(self) -> bool {
+    fn nan(self, _: Internal) -> bool {
         self.is_nan()
     }
 
-    fn infinite(self) -> bool {
+    fn infinite(self, _: Internal) -> bool {
         self.is_infinite()
     }
 
-    fn negative_sign(self) -> bool {
+    fn negative_sign(self, _: Internal) -> bool {
         self.is_sign_negative()
     }
 
-    fn total(self, other: Self) -> Ordering {
+    fn total(self, other: Self, _: Internal) -> Ordering {
         self.total_cmp(&other)
     }
 
-    fn canonical_bits(self) -> u64 {
+    fn canonical_bits(self, _: Internal) -> u64 {
         if self.is_nan() {
             u64::from(f32::NAN.to_bits())
         } else {
@@ -82,7 +83,7 @@ impl Float for f32 {
     }
 
     /// From the lexeme, so that it is rounded once, to binary32, and not first to binary64.
-    fn from_number(n: &crate::json::Number<'_>) -> Option<Self> {
+    fn from_number(n: &crate::json::Number<'_>, _: Internal) -> Option<Self> {
         read(&n.lexeme())
     }
 }
@@ -91,23 +92,23 @@ impl Float for f64 {
     const EXPECTED: &'static str = "double";
     const ZERO: Self = 0.0;
 
-    fn nan(self) -> bool {
+    fn nan(self, _: Internal) -> bool {
         self.is_nan()
     }
 
-    fn infinite(self) -> bool {
+    fn infinite(self, _: Internal) -> bool {
         self.is_infinite()
     }
 
-    fn negative_sign(self) -> bool {
+    fn negative_sign(self, _: Internal) -> bool {
         self.is_sign_negative()
     }
 
-    fn total(self, other: Self) -> Ordering {
+    fn total(self, other: Self, _: Internal) -> Ordering {
         self.total_cmp(&other)
     }
 
-    fn canonical_bits(self) -> u64 {
+    fn canonical_bits(self, _: Internal) -> u64 {
         if self.is_nan() {
             f64::NAN.to_bits()
         } else {
@@ -115,7 +116,7 @@ impl Float for f64 {
         }
     }
 
-    fn from_number(n: &crate::json::Number<'_>) -> Option<Self> {
+    fn from_number(n: &crate::json::Number<'_>, _: Internal) -> Option<Self> {
         n.f64()
     }
 }
@@ -215,17 +216,17 @@ fn exact<F: Exact>(lexeme: &str) -> Option<F> {
 /// `min`, `max`, `range`, `positive`, `negative`, `non_negative`, `non_positive` and the sorting of
 /// `one_of`'s values compare with it, so -0 is below +0 and every value is comparable.
 pub fn float_order<F: Float>(a: F, b: F) -> Ordering {
-    match (a.nan(), b.nan()) {
+    match (a.nan(INTERNAL), b.nan(INTERNAL)) {
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Greater,
         (false, true) => Ordering::Less,
-        (false, false) => a.total(b),
+        (false, false) => a.total(b, INTERNAL),
     }
 }
 
 /// Whether two floats are the same value: +0 and -0 differ, and every NaN is the same.
 pub fn float_same<F: Float>(a: F, b: F) -> bool {
-    a.canonical_bits() == b.canonical_bits()
+    a.canonical_bits(INTERNAL) == b.canonical_bits(INTERNAL)
 }
 
 /// The canonical decimal of a finite non-zero float, as the significant digits, with no
@@ -265,11 +266,11 @@ fn split_exponential(text: &str) -> (String, i32) {
 /// (`1.0E7`, `1.0E-4`). Zeros are `0.0` and `-0.0`, and the others `NaN`, `Infinity` and
 /// `-Infinity`.
 pub(crate) fn float_message<F: Float>(v: F) -> String {
-    if v.nan() {
+    if v.nan(INTERNAL) {
         return "NaN".into();
     }
-    let sign = if v.negative_sign() { "-" } else { "" };
-    if v.infinite() {
+    let sign = if v.negative_sign(INTERNAL) { "-" } else { "" };
+    if v.infinite(INTERNAL) {
         return format!("{sign}Infinity");
     }
     // IEEE 754 equality, under which -0 is +0.

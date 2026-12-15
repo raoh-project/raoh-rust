@@ -291,8 +291,14 @@ impl Hash for MetaValue {
             MetaValue::Bool(b) => b.hash(state),
             MetaValue::Int(n) => n.hash(state),
             MetaValue::UInt(n) => n.hash(state),
-            MetaValue::Float32(v) => crate::value::float::Float::canonical_bits(*v).hash(state),
-            MetaValue::Float64(v) => crate::value::float::Float::canonical_bits(*v).hash(state),
+            MetaValue::Float32(v) => {
+                crate::value::float::Float::canonical_bits(*v, crate::internal::INTERNAL)
+                    .hash(state)
+            }
+            MetaValue::Float64(v) => {
+                crate::value::float::Float::canonical_bits(*v, crate::internal::INTERNAL)
+                    .hash(state)
+            }
             MetaValue::Decimal(d) => d.hash(state),
             MetaValue::String(s) => s.hash(state),
             MetaValue::Uuid(u) => u.hash(state),

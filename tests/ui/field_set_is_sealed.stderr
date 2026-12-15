@@ -1,13 +1,22 @@
-error[E0277]: the trait bound `Anything: json::object::sealed::Sealed` is not satisfied
- --> tests/ui/field_set_is_sealed.rs:7:19
+error[E0046]: not all trait items implemented, missing: `decode_fields`, `member_names`
+ --> tests/ui/field_set_is_sealed.rs:6:1
   |
-7 | impl FieldSet for Anything {
+6 | impl FieldSet for Anything {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `decode_fields`, `member_names` in implementation
+  |
+  = help: implement the missing item: `fn decode_fields(&self, _: &(dyn Input + 'static), _: &raoh::Path<'_>, _: raoh::internal::Internal) -> Result<<Self as FieldSet>::Output, DecodeError> { todo!() }`
+  = help: implement the missing item: `fn member_names(&'a self, _: &mut Vec<&'a str>, _: raoh::internal::Internal) -> bool { todo!() }`
+
+error[E0277]: the trait bound `Anything: json::object::sealed::Sealed` is not satisfied
+ --> tests/ui/field_set_is_sealed.rs:6:19
+  |
+6 | impl FieldSet for Anything {
   |                   ^^^^^^^^ unsatisfied trait bound
   |
 help: the trait `json::object::sealed::Sealed` is not implemented for `Anything`
- --> tests/ui/field_set_is_sealed.rs:5:1
+ --> tests/ui/field_set_is_sealed.rs:4:1
   |
-5 | struct Anything;
+4 | struct Anything;
   | ^^^^^^^^^^^^^^^
   = help: the following other types implement trait `json::object::sealed::Sealed`:
             (A, B)

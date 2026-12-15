@@ -6,6 +6,7 @@ use super::text::{Integral, Source, read_integer};
 use super::{View, required};
 use crate::decoder::Decoder;
 use crate::error::DecodeError;
+use crate::internal::{INTERNAL, Internal};
 use crate::issue::Issue;
 use crate::meta::MetaValue;
 use crate::path::Path;
@@ -31,13 +32,16 @@ pub trait Integer: sealed::Sealed + Copy + Ord + Into<MetaValue> + Send + Sync +
     const ONE: Self;
 
     /// `value` as this type, if it holds it.
-    fn from_integer(value: i128) -> Option<Self>;
+    #[doc(hidden)]
+    fn from_integer(value: i128, _: Internal) -> Option<Self>;
 
     /// Whether `self` is a multiple of `divisor`, which is not zero.
-    fn is_multiple_of(self, divisor: Self) -> bool;
+    #[doc(hidden)]
+    fn is_multiple_of(self, divisor: Self, _: Internal) -> bool;
 
     /// Whether `self` is zero.
-    fn is_zero(self) -> bool;
+    #[doc(hidden)]
+    fn is_zero(self, _: Internal) -> bool;
 }
 
 /// An integer type that holds negative values. It cannot be implemented outside this crate.
@@ -54,15 +58,15 @@ macro_rules! integer {
             const EXPECTED: &'static str = $expected;
             const ONE: Self = 1;
 
-            fn from_integer(value: i128) -> Option<Self> {
+            fn from_integer(value: i128, _: Internal) -> Option<Self> {
                 <$t>::try_from(value).ok()
             }
 
-            fn is_multiple_of(self, divisor: Self) -> bool {
+            fn is_multiple_of(self, divisor: Self, _: Internal) -> bool {
                 self.checked_rem(divisor).is_none_or(|r| r == 0)
             }
 
-            fn is_zero(self) -> bool {
+            fn is_zero(self, _: Internal) -> bool {
                 self == 0
             }
         }
@@ -153,7 +157,7 @@ impl<T: Integer> Decoder<Json> for IntDecoder<T> {
             Source::Json => match input.view() {
                 View::Number(n) => match n.integral() {
                     Integral::Value(v) => {
-                        T::from_integer(v).ok_or_else(|| numeric_range(path, T::EXPECTED))
+                        T::from_integer(v, INTERNAL).ok_or_else(|| numeric_range(path, T::EXPECTED))
                     }
                     Integral::TooLarge => Err(numeric_range(path, T::EXPECTED)),
                     Integral::Not => Err(expected(path, T::EXPECTED).with_meta("actual", "number")),
@@ -165,7 +169,7 @@ impl<T: Integer> Decoder<Json> for IntDecoder<T> {
                 let text = string.decode_at(input, path)?;
                 match read_integer(&text) {
                     Integral::Value(v) => {
-                        T::from_integer(v).ok_or_else(|| numeric_range(path, T::EXPECTED))
+                        T::from_integer(v, INTERNAL).ok_or_else(|| numeric_range(path, T::EXPECTED))
                     }
                     Integral::TooLarge => Err(numeric_range(path, T::EXPECTED)),
                     Integral::Not => Err(expected(path, T::EXPECTED)),
@@ -257,9 +261,9 @@ impl<T: Integer> IntDecoder<T> {
     ///
     /// When `divisor` is zero.
     pub fn multiple_of(mut self, divisor: T) -> Self {
-        assert!(!divisor.is_zero(), "divisor must not be zero");
+        assert!(!divisor.is_zero(INTERNAL), "divisor must not be zero");
         self.steps.constraint(move |v| {
-            (!v.is_multiple_of(divisor)).then(|| {
+            (!v.is_multiple_of(divisor, INTERNAL)).then(|| {
                 Issue::new(codes::NOT_MULTIPLE_OF)
                     .with_meta("divisor", divisor)
                     .with_meta("actual", *v)
@@ -371,8 +375,8 @@ impl<F: Float> Decoder<Json> for FloatDecoder<F> {
 
     fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<F, DecodeError> {
         let found = match input.view() {
-            View::Number(n) => match F::from_number(&n) {
-                Some(v) if !v.infinite() => Ok(v),
+            View::Number(n) => match F::from_number(&n, INTERNAL) {
+                Some(v) if !v.infinite(INTERNAL) => Ok(v),
                 _ => Err(numeric_range(path, F::EXPECTED)),
             },
             view if view.is_null_or_missing() => Err(required(path)),

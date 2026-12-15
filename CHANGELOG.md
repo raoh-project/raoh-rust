@@ -22,8 +22,13 @@
   `Vec` over every variant; building `enum_of`, `discriminate`, `discriminate_by` and an
   `ObjectEncoder` compared each name with every one before it. A list of n elements against n
   allowed values, names or tags took time in n squared, and so did building any of them from n.
-  `Variants::decode_variant`, hidden from the documentation, takes the place of the variant
-  instead of its tag.
+- The methods of a public trait that are raoh's own, hidden from the documentation, take an
+  argument that only raoh can make, so code outside the crate can no longer call them: those of
+  `Variants`, `FieldSet`, `Alternatives`, `Float`, `Chronological` and `Integer`. A sealed trait
+  stopped other crates implementing it, but not calling its methods through a bound such as
+  `V: Variants`, and `decode_variant` on a tuple of variants panicked for a place it does not
+  have. `Chronological::KEY` became such a method too. None of these was meant to be called, and
+  no program that implements or names one of the traits is affected.
 - A `Node` nests arrays and objects at most 128 deep, as deeply as `from_str` reads them, and
   `Node::depth` says how deep one is. A program could build one as deeply as it liked, and
   dropping, cloning, comparing, formatting or decoding it went a call deeper on the thread's

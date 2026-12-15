@@ -59,6 +59,7 @@ pub mod combinator;
 mod decoder;
 pub mod encode;
 mod error;
+mod internal;
 mod issue;
 pub mod json;
 mod message;

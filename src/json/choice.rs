@@ -4,6 +4,7 @@ use super::{Json, View};
 use super::{missing, type_mismatch};
 use crate::decoder::Decoder;
 use crate::error::DecodeError;
+use crate::internal::{INTERNAL, Internal};
 use crate::issue::Issue;
 use crate::path::Path;
 use crate::{codes, message_keys};
@@ -228,7 +229,7 @@ type Tags = Distinct<(String, usize), str>;
 fn tags<V: Variants>(variants: &V) -> Tags {
     Distinct::new(
         variants
-            .tags()
+            .tags(INTERNAL)
             .into_iter()
             .enumerate()
             .map(|(at, tag)| (tag.to_owned(), at))
@@ -250,7 +251,7 @@ fn decode_variant<V: Variants>(
     path: &Path<'_>,
 ) -> Result<V::Output, DecodeError> {
     match tags.get(tag) {
-        Some(&(_, at)) => variants.decode_variant(at, input, path),
+        Some(&(_, at)) => variants.decode_variant(at, input, path, INTERNAL),
         None => {
             let allowed: Vec<String> = tags.iter().map(|(tag, _)| tag.clone()).collect();
             Err(Issue::at_path(&path.key(tag_field), codes::NOT_ALLOWED)
@@ -371,7 +372,7 @@ pub trait Variants: sealed::Sealed {
 
     /// The tag of every variant.
     #[doc(hidden)]
-    fn tags(&self) -> Vec<&str>;
+    fn tags(&self, _: Internal) -> Vec<&str>;
 
     /// The result of the variant at `at`, in the order of [`tags`](Variants::tags).
     #[doc(hidden)]
@@ -380,6 +381,7 @@ pub trait Variants: sealed::Sealed {
         at: usize,
         input: &Json,
         path: &Path<'_>,
+        _: Internal,
     ) -> Result<Self::Output, DecodeError>;
 }
 
@@ -388,7 +390,7 @@ impl<D> sealed::Sealed for Vec<Variant<D>> {}
 impl<D: Decoder<Json>> Variants for Vec<Variant<D>> {
     type Output = D::Output;
 
-    fn tags(&self) -> Vec<&str> {
+    fn tags(&self, _: Internal) -> Vec<&str> {
         self.iter().map(|v| v.tag.as_ref()).collect()
     }
 
@@ -397,6 +399,7 @@ impl<D: Decoder<Json>> Variants for Vec<Variant<D>> {
         at: usize,
         input: &Json,
         path: &Path<'_>,
+        _: Internal,
     ) -> Result<Self::Output, DecodeError> {
         self[at].decoder.decode_at(input, path)
     }
@@ -411,7 +414,7 @@ macro_rules! variants {
         {
             type Output = $First::Output;
 
-            fn tags(&self) -> Vec<&str> {
+            fn tags(&self, _: Internal) -> Vec<&str> {
                 vec![&self.$first.tag $(, &self.$idx.tag)*]
             }
 
@@ -420,6 +423,7 @@ macro_rules! variants {
                 at: usize,
                 input: &Json,
                 path: &Path<'_>,
+                _: Internal,
             ) -> Result<Self::Output, DecodeError> {
                 match at {
                     $first => self.$first.decoder.decode_at(input, path),
