@@ -302,26 +302,28 @@ pub(crate) fn float_message<F: Float>(v: F) -> String {
 mod tests {
     use super::*;
 
+    /// Whether `read` gives what `str::parse` gives for `text`, bit for bit, as each type.
+    fn agree(text: &str) {
+        let f64_parsed: f64 = text.parse().unwrap();
+        let f32_parsed: f32 = text.parse().unwrap();
+        assert_eq!(
+            read::<f64>(text).unwrap().to_bits(),
+            f64_parsed.to_bits(),
+            "{text}"
+        );
+        assert_eq!(
+            read::<f32>(text).unwrap().to_bits(),
+            f32_parsed.to_bits(),
+            "{text}"
+        );
+    }
+
     /// `read` gives what `str::parse` gives, bit for bit, on each side of every bound of the exact
     /// reading: 19 and 20 digits, digits up to `MANTISSA` and past it, powers of ten in the table
     /// and one past it, a point that scales the digits as an exponent does, both signs and every
     /// way an exponent is written.
     #[test]
     fn reading_a_lexeme_rounds_as_parse_does() {
-        fn agree(text: &str) {
-            let f64_parsed: f64 = text.parse().unwrap();
-            let f32_parsed: f32 = text.parse().unwrap();
-            assert_eq!(
-                read::<f64>(text).unwrap().to_bits(),
-                f64_parsed.to_bits(),
-                "{text}"
-            );
-            assert_eq!(
-                read::<f32>(text).unwrap().to_bits(),
-                f32_parsed.to_bits(),
-                "{text}"
-            );
-        }
         let mantissas: Vec<u64> = vec![
             0,
             1,
@@ -537,6 +539,55 @@ mod tests {
             x ^= x << 17;
             x
         })
+    }
+
+    /// Random lexemes, in and out of the exact range: digits up to 20, a point anywhere,
+    /// exponents up to ±40, both signs. The boundaries above are what decides; this looks for what
+    /// they leave out, and runs where time is not counted: `cargo test --release -- --ignored`.
+    #[test]
+    #[ignore = "a wide search, run in release by CI"]
+    fn reading_random_lexemes_rounds_as_parse_does() {
+        let mut bits = sample(usize::MAX);
+        let mut next = |bound: u64| bits.next().unwrap() % bound;
+        for _ in 0..200_000 {
+            let mut text = String::new();
+            if next(2) == 0 {
+                text.push('-');
+            }
+            let digits = 1 + next(20) as usize;
+            let mut body: String = (0..digits)
+                .map(|_| char::from(b'0' + next(10) as u8))
+                .collect();
+            if body.len() > 1 && body.starts_with('0') {
+                body.replace_range(..1, "1");
+            }
+            text.push_str(&body);
+            if next(2) == 0 {
+                text.push('.');
+                text.extend((0..1 + next(8)).map(|_| char::from(b'0' + next(10) as u8)));
+            }
+            if next(2) == 0 {
+                text.push_str(&format!("e{}", next(81) as i64 - 40));
+            }
+            agree(&text);
+        }
+    }
+
+    /// 3000 random floats of each type against the reference, for what the edges in the test
+    /// below leave out; run as the one above is.
+    #[test]
+    #[ignore = "a wide search, run in release by CI"]
+    fn the_canonical_decimal_of_random_floats_is_the_reference() {
+        for x in sample(3_000) {
+            let v = f32::from_bits(x as u32).abs();
+            if v.is_finite() && v != 0.0 {
+                assert_eq!(canonical_decimal(v), reference(v, f64::from(v)), "{v:e}");
+            }
+            let v = f64::from_bits(x).abs();
+            if v.is_finite() && v != 0.0 {
+                assert_eq!(canonical_decimal(v), reference(v, v), "{v:e}");
+            }
+        }
     }
 
     #[test]
