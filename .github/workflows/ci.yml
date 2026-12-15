@@ -35,7 +35,9 @@ jobs:
       # MSRV-aware resolver picks versions compatible with rust-version where it can.
       - run: cargo generate-lockfile
       # trybuild's expected compiler output is that of the job above, so it runs only there.
-      - run: cargo test --all-features --lib --test combinators
+      # How much stack a run through `lazy` takes depends on the compiler, so lazy_depth runs here
+      # too.
+      - run: cargo test --all-features --lib --test combinators --test lazy_depth
       - run: cargo test --all-features --doc
 
   # The cases of the Raoh Specification at the commit conformance/spec.lock pins, run on this
