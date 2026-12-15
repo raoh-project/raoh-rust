@@ -322,3 +322,32 @@ fn list_constraints_take_time_in_the_elements() {
         |(decoder, input)| decoder.decode(input).is_ok(),
     );
 }
+
+#[test]
+fn one_of_takes_time_in_the_log_of_the_allowed_values() {
+    // Each element is one of the allowed values, which number as many as the elements, so a
+    // lookup that goes over the allowed values for each element takes the square of the input.
+    let ints = |n: usize| numbers(n, |i| i.to_string());
+    grows_with_the_input(
+        "i64 one_of",
+        2000,
+        |n| (i64().one_of(0..n as i64).list(), ints(n)),
+        |(decoder, input)| assert!(decoder.decode(input).is_ok()),
+    );
+    grows_with_the_input(
+        "f64 one_of",
+        2000,
+        |n| (f64().one_of((0..n).map(|i| i as f64)).list(), ints(n)),
+        |(decoder, input)| assert!(decoder.decode(input).is_ok()),
+    );
+    grows_with_the_input(
+        "string one_of",
+        2000,
+        |n| {
+            let decoder = string().one_of((0..n).map(|i| i.to_string())).list();
+            let input = serde_json::Value::Array((0..n).map(|i| i.to_string().into()).collect());
+            (decoder, input)
+        },
+        |(decoder, input)| assert!(decoder.decode(input).is_ok()),
+    );
+}

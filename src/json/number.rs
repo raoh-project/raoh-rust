@@ -9,7 +9,7 @@ use crate::error::DecodeError;
 use crate::issue::Issue;
 use crate::meta::MetaValue;
 use crate::path::Path;
-use crate::value::float::{Float, float_order, float_same};
+use crate::value::float::{Float, float_order};
 use crate::{codes, message_keys};
 use std::cmp::Ordering;
 use std::ops::RangeInclusive;
@@ -505,11 +505,15 @@ impl<F: Float> FloatDecoder<F> {
             float_order(*a, *b)
         });
         self.steps.constraint(move |v| {
-            (!allowed.iter().any(|a| float_same(*a, *v))).then(|| {
-                Issue::new(codes::NOT_ALLOWED)
-                    .with_meta("allowed", allowed.clone())
-                    .with_meta("actual", *v)
-            })
+            // Sorted by `float_order`, which is `Equal` exactly when two floats are the same.
+            allowed
+                .binary_search_by(|a| float_order(*a, *v))
+                .is_err()
+                .then(|| {
+                    Issue::new(codes::NOT_ALLOWED)
+                        .with_meta("allowed", allowed.clone())
+                        .with_meta("actual", *v)
+                })
         });
         self
     }

@@ -15,6 +15,9 @@
   Values of `one_of` are compared by sameness, so -0 and +0 are two values and every NaN one.
   `contains_all` may still be given an element twice. A decoder that was built before and does
   not break one of these is unchanged.
+- `FloatDecoder::one_of` looks a value up among the allowed values by binary search, as the
+  `one_of` of integers and strings does, instead of going over all of them. A list of n floats
+  against n allowed values took time in n squared.
 - A `Node` nests arrays and objects at most 128 deep, as deeply as `from_str` reads them, and
   `Node::depth` says how deep one is. A program could build one as deeply as it liked, and
   dropping, cloning, comparing, formatting or decoding it went a call deeper on the thread's
