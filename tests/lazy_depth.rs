@@ -170,15 +170,13 @@ fn the_depth_one_child_or_candidate_reaches_is_not_carried_to_the_next() {
     assert_eq!(candidates.decode(&chain(LIMIT)), Ok(LIMIT + 1));
 }
 
-/// A `lazy` entered as deep as a run goes, through a `lazy` of its own kind, whose decoder at the
-/// bottom decodes a tree as deep as the limit allows with `decode`, from the root. `entered`
-/// counts the `lazy` decoders the run has entered.
-fn decodes_from_the_root_at_the_limit(entered: Arc<AtomicUsize>) -> BoxDecoder<Json, usize> {
+/// A `lazy` entered as deep as a run goes, through `remaining` decoders of its own kind, whose
+/// decoder at the bottom decodes a tree as deep as the limit allows with `decode`, from the root.
+fn decodes_from_the_root_at_the_limit(remaining: usize) -> BoxDecoder<Json, usize> {
     lazy(move || {
-        let entered = Arc::clone(&entered);
         decoder_fn(move |input: &Json, path: &Path<'_>| {
-            if entered.fetch_add(1, Ordering::Relaxed) + 1 < LIMIT {
-                decodes_from_the_root_at_the_limit(Arc::clone(&entered)).decode_at(input, path)
+            if remaining > 1 {
+                decodes_from_the_root_at_the_limit(remaining - 1).decode_at(input, path)
             } else {
                 tree(Arc::default()).decode(&chain(LIMIT))
             }
@@ -189,8 +187,11 @@ fn decodes_from_the_root_at_the_limit(entered: Arc<AtomicUsize>) -> BoxDecoder<J
 
 #[test]
 fn a_decode_from_the_root_inside_a_run_is_a_run_of_its_own() {
-    let decoder = decodes_from_the_root_at_the_limit(Arc::default());
-    assert_eq!(decoder.decode(&json!(null)), Ok(LIMIT + 1));
+    let decoder = decodes_from_the_root_at_the_limit(LIMIT);
+    // The decoder holds nothing that a run changes, so a second run goes as the first did.
+    for _ in 0..2 {
+        assert_eq!(decoder.decode(&json!(null)), Ok(LIMIT + 1));
+    }
 }
 
 /// An array whose one element is itself: input nested with no end.
@@ -218,6 +219,7 @@ fn input_nested_with_no_end_stops_the_run_rather_than_overflowing_the_stack() {
         lazy(nested).list().map(|inner| inner.len()).boxed()
     }
     let stop = stop(nested().decode(&Endless));
+    assert_eq!(stop.limit() as usize, LIMIT);
     assert_eq!(stop.path(), &(0..=LIMIT).map(|_| "0").collect::<Pointer>());
 }
 
