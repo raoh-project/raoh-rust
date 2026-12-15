@@ -1,4 +1,5 @@
 use super::Json;
+use super::requires::sorted_distinct;
 use super::steps::Steps;
 use super::string::StringDecoder;
 use super::text::{Integral, Source, read_integer};
@@ -214,8 +215,19 @@ impl<T: Integer> IntDecoder<T> {
 
     /// Requires a value within `range`, both ends included: `out_of_range` with `min`, `max` and
     /// `actual`.
+    ///
+    /// # Panics
+    ///
+    /// When the start of `range` is above its end.
+    #[track_caller]
     pub fn range(mut self, range: RangeInclusive<T>) -> Self {
         let (min, max) = range.into_inner();
+        assert!(
+            min <= max,
+            "range requires ordered bounds: min {} is above max {}",
+            Into::<MetaValue>::into(min),
+            Into::<MetaValue>::into(max)
+        );
         self.steps.constraint(move |v| {
             (*v < min || max < *v).then(|| {
                 out_of_range(message_keys::OUT_OF_RANGE_RANGE)
@@ -257,10 +269,13 @@ impl<T: Integer> IntDecoder<T> {
     }
 
     /// Requires one of `allowed`: `not_allowed` with `allowed` in ascending order, and `actual`.
+    ///
+    /// # Panics
+    ///
+    /// When a value is in `allowed` twice.
+    #[track_caller]
     pub fn one_of(mut self, allowed: impl IntoIterator<Item = T>) -> Self {
-        let mut allowed: Vec<T> = allowed.into_iter().collect();
-        allowed.sort();
-        allowed.dedup();
+        let allowed = sorted_distinct("one_of", allowed.into_iter().collect(), T::cmp);
         self.steps.constraint(move |v| {
             allowed.binary_search(v).is_err().then(|| {
                 Issue::new(codes::NOT_ALLOWED)
@@ -412,8 +427,20 @@ impl<F: Float> FloatDecoder<F> {
 
     /// Requires a value within `range`, both ends included: `out_of_range` with `min`, `max` and
     /// `actual`.
+    ///
+    /// # Panics
+    ///
+    /// When the start of `range` is above its end in the float order: -0 is below +0, and NaN
+    /// above everything, so a range may end at NaN but start there only if it ends there too.
+    #[track_caller]
     pub fn range(mut self, range: RangeInclusive<F>) -> Self {
         let (min, max) = range.into_inner();
+        assert!(
+            float_order(min, max).is_le(),
+            "range requires ordered bounds: min {} is above max {}",
+            Into::<MetaValue>::into(min),
+            Into::<MetaValue>::into(max)
+        );
         self.steps.constraint(move |v| {
             (!(float_order(*v, min).is_ge() && float_order(*v, max).is_le())).then(|| {
                 out_of_range(message_keys::OUT_OF_RANGE_RANGE)
@@ -467,10 +494,16 @@ impl<F: Float> FloatDecoder<F> {
 
     /// Requires one of `allowed`, compared as the value model compares floats (+0 and -0 differ,
     /// and NaN is NaN): `not_allowed` with `allowed` in the float order, and `actual`.
+    ///
+    /// # Panics
+    ///
+    /// When a value is in `allowed` twice, compared the same way: two NaNs are one value given
+    /// twice, while -0 and +0 are two values.
+    #[track_caller]
     pub fn one_of(mut self, allowed: impl IntoIterator<Item = F>) -> Self {
-        let mut allowed: Vec<F> = allowed.into_iter().collect();
-        allowed.sort_by(|a, b| float_order(*a, *b));
-        allowed.dedup_by(|a, b| float_same(*a, *b));
+        let allowed = sorted_distinct("one_of", allowed.into_iter().collect(), |a: &F, b: &F| {
+            float_order(*a, *b)
+        });
         self.steps.constraint(move |v| {
             (!allowed.iter().any(|a| float_same(*a, *v))).then(|| {
                 Issue::new(codes::NOT_ALLOWED)

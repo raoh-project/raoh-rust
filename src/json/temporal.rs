@@ -4,6 +4,7 @@ use super::string::StringDecoder;
 use crate::decoder::Decoder;
 use crate::error::DecodeError;
 use crate::issue::Issue;
+use crate::meta::MetaValue;
 use crate::path::Path;
 use crate::value::temporal::Chronological;
 use crate::{codes, message_keys};
@@ -91,7 +92,19 @@ impl<T: Chronological> TemporalDecoder<T> {
 
     /// Requires a value from `from` to `to`, both included: `out_of_range` with `from`, `to` and
     /// `actual`.
+    ///
+    /// # Panics
+    ///
+    /// When `from` is after `to`, compared as the bounds are: by instant alone for offset
+    /// date-times.
+    #[track_caller]
     pub fn between(mut self, from: T, to: T) -> Self {
+        assert!(
+            from.chronological_cmp(&to).is_le(),
+            "between requires ordered bounds: from {} is after to {}",
+            Into::<MetaValue>::into(from),
+            Into::<MetaValue>::into(to)
+        );
         self.steps.constraint(move |v| {
             let within = v.chronological_cmp(&from).is_ge() && v.chronological_cmp(&to).is_le();
             (!within).then(|| {

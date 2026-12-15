@@ -4,6 +4,17 @@
 
 ### Changed
 
+- Building a decoder checks every condition the Raoh Specification's catalogue puts on its
+  arguments, and panics when one is broken: `range` whose start is above its end, `between`
+  whose `from` is after its `to`, `one_of` given a value twice, and `contains_all` given no
+  element. Before, such a decoder was built: `range(5..=1)` and a reversed `between` refused
+  every value without saying why, `contains_all([])` took every list, and `one_of([1, 1, 2])`
+  dropped the repeat without a word. Bounds are compared as the operation compares values:
+  floats in the float order, where -0 is below +0 and NaN above everything, so a range may end
+  at NaN; decimals by number, so `1.00..=1.0` is in order; offset date-times by instant alone.
+  Values of `one_of` are compared by sameness, so -0 and +0 are two values and every NaN one.
+  `contains_all` may still be given an element twice. A decoder that was built before and does
+  not break one of these is unchanged.
 - A `Node` nests arrays and objects at most 128 deep, as deeply as `from_str` reads them, and
   `Node::depth` says how deep one is. A program could build one as deeply as it liked, and
   dropping, cloning, comparing, formatting or decoding it went a call deeper on the thread's

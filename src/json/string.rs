@@ -2,6 +2,7 @@ use super::bool::BoolDecoder;
 use super::decimal::DecimalDecoder;
 use super::ip;
 use super::number::IntDecoder;
+use super::requires::sorted_distinct;
 use super::steps::Steps;
 use super::temporal::TemporalDecoder;
 use super::unexpected;
@@ -252,10 +253,17 @@ impl StringDecoder {
     }
 
     /// Requires one of `allowed`: `not_allowed` with `allowed` sorted by code point, and `actual`.
+    ///
+    /// # Panics
+    ///
+    /// When a string is in `allowed` twice.
+    #[track_caller]
     pub fn one_of<S: Into<String>>(mut self, allowed: impl IntoIterator<Item = S>) -> Self {
-        let mut allowed: Vec<String> = allowed.into_iter().map(Into::into).collect();
-        allowed.sort();
-        allowed.dedup();
+        let allowed = sorted_distinct(
+            "one_of",
+            allowed.into_iter().map(Into::into).collect(),
+            String::cmp,
+        );
         self.steps.constraint(move |s| {
             allowed.binary_search(s).is_err().then(|| {
                 Issue::new(codes::NOT_ALLOWED)

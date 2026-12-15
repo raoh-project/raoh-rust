@@ -137,8 +137,18 @@ impl DecimalDecoder {
 
     /// Requires a value within `range`, both ends included: `out_of_range` with `min`, `max` and
     /// `actual`.
+    ///
+    /// # Panics
+    ///
+    /// When the start of `range` is numerically above its end. Bounds that differ only in scale,
+    /// such as `1.0` and `1.00`, are in order.
+    #[track_caller]
     pub fn range(mut self, range: RangeInclusive<Decimal>) -> Self {
         let (min, max) = range.into_inner();
+        assert!(
+            min.numeric_cmp(&max).is_le(),
+            "range requires ordered bounds: min {min} is above max {max}"
+        );
         self.steps.constraint(move |v| {
             let within = v.numeric_cmp(&min).is_ge() && v.numeric_cmp(&max).is_le();
             (!within).then(|| {
