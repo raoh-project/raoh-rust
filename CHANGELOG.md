@@ -15,9 +15,15 @@
   Values of `one_of` are compared by sameness, so -0 and +0 are two values and every NaN one.
   `contains_all` may still be given an element twice. A decoder that was built before and does
   not break one of these is unchanged.
-- `FloatDecoder::one_of` looks a value up among the allowed values by binary search, as the
-  `one_of` of integers and strings does, instead of going over all of them. A list of n floats
-  against n allowed values took time in n squared.
+- The values and names a form is given when it is built are kept sorted, checked to be distinct
+  in one pass, and looked up by binary search, through one type, so that the sort, the check and
+  the lookup always compare alike. `FloatDecoder::one_of` went over every allowed value for each
+  value it decoded, `enum_of` over every name, and `discriminate` and `discriminate_by` of a
+  `Vec` over every variant; building `enum_of`, `discriminate`, `discriminate_by` and an
+  `ObjectEncoder` compared each name with every one before it. A list of n elements against n
+  allowed values, names or tags took time in n squared, and so did building any of them from n.
+  `Variants::decode_variant`, hidden from the documentation, takes the place of the variant
+  instead of its tag.
 - A `Node` nests arrays and objects at most 128 deep, as deeply as `from_str` reads them, and
   `Node::depth` says how deep one is. A program could build one as deeply as it liked, and
   dropping, cloning, comparing, formatting or decoding it went a call deeper on the thread's

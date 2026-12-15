@@ -323,31 +323,94 @@ fn list_constraints_take_time_in_the_elements() {
     );
 }
 
+/// `0`, `1`, … `n - 1`.
+fn keys(n: usize) -> Vec<String> {
+    (0..n).map(|i| i.to_string()).collect()
+}
+
+/// `0`, `1`, … `n - 1`, as JSON strings.
+fn names(n: usize) -> Value {
+    Value::Array((0..n).map(|i| i.to_string().into()).collect())
+}
+
+/// A form that is given a set of values or names when it is built keeps them sorted, finds
+/// one by binary search, and checks that no two are the same in one pass over them. A form that
+/// looked each one up by going over all of them, or checked each against every one before it,
+/// takes time in the square of how many it is given: building it, and decoding a list of as many
+/// elements as it is given. Each form below is held to this.
 #[test]
 fn one_of_takes_time_in_the_log_of_the_allowed_values() {
-    // Each element is one of the allowed values, which number as many as the elements, so a
-    // lookup that goes over the allowed values for each element takes the square of the input.
     let ints = |n: usize| numbers(n, |i| i.to_string());
     grows_with_the_input(
         "i64 one_of",
-        2000,
+        250,
         |n| (i64().one_of(0..n as i64).list(), ints(n)),
         |(decoder, input)| assert!(decoder.decode(input).is_ok()),
     );
     grows_with_the_input(
         "f64 one_of",
-        2000,
+        250,
         |n| (f64().one_of((0..n).map(|i| i as f64)).list(), ints(n)),
         |(decoder, input)| assert!(decoder.decode(input).is_ok()),
     );
     grows_with_the_input(
         "string one_of",
-        2000,
+        250,
+        |n| (string().one_of(keys(n)).list(), names(n)),
+        |(decoder, input)| assert!(decoder.decode(input).is_ok()),
+    );
+}
+
+#[test]
+fn enum_of_takes_time_in_the_log_of_the_names() {
+    grows_with_the_input("building enum_of", 500, keys, |keys| {
+        drop(enum_of(keys.iter().map(|k| (k.as_str(), ()))));
+    });
+    grows_with_the_input(
+        "enum_of",
+        250,
         |n| {
-            let decoder = string().one_of((0..n).map(|i| i.to_string())).list();
-            let input = serde_json::Value::Array((0..n).map(|i| i.to_string().into()).collect());
-            (decoder, input)
+            let keys = keys(n);
+            (
+                enum_of(keys.iter().map(|k| (k.as_str(), ()))).list(),
+                names(n),
+            )
         },
         |(decoder, input)| assert!(decoder.decode(input).is_ok()),
     );
+}
+
+#[test]
+fn discriminate_takes_time_in_the_log_of_the_variants() {
+    let variants = |n: usize| {
+        (0..n)
+            .map(|i| variant(i.to_string(), object((field("kind", string()),))))
+            .collect::<Vec<_>>()
+    };
+    grows_with_the_input("building discriminate", 500, variants, |variants| {
+        drop(discriminate("kind", variants.clone()));
+    });
+    grows_with_the_input(
+        "discriminate",
+        250,
+        |n| {
+            let tagged = (0..n).map(|i| serde_json::json!({ "kind": i.to_string() }));
+            (
+                discriminate("kind", variants(n)).list(),
+                Value::Array(tagged.collect()),
+            )
+        },
+        |(decoder, input)| assert!(decoder.decode(input).is_ok()),
+    );
+}
+
+#[test]
+fn building_an_object_encoder_takes_time_in_its_members() {
+    grows_with_the_input("building an object encoder", 500, keys, |keys| {
+        let mut encoder = raoh::encode::object::<String>();
+        for key in keys {
+            encoder = encoder.property(key.as_str(), String::clone, raoh::encode::string());
+        }
+        drop(encoder);
+    });
 }

@@ -2,7 +2,7 @@ use super::bool::BoolDecoder;
 use super::decimal::DecimalDecoder;
 use super::ip;
 use super::number::IntDecoder;
-use super::requires::sorted_distinct;
+use super::requires::{Distinct, one_of_twice};
 use super::steps::Steps;
 use super::temporal::TemporalDecoder;
 use super::unexpected;
@@ -10,6 +10,7 @@ use super::{Json, View};
 use crate::decoder::Decoder;
 use crate::error::DecodeError;
 use crate::issue::Issue;
+use crate::meta::MetaValue;
 use crate::path::Path;
 use crate::value::temporal::{Date, DateTime, Instant, OffsetDateTime, Time};
 use crate::value::uri::Uri;
@@ -259,15 +260,17 @@ impl StringDecoder {
     /// When a string is in `allowed` twice.
     #[track_caller]
     pub fn one_of<S: Into<String>>(mut self, allowed: impl IntoIterator<Item = S>) -> Self {
-        let allowed = sorted_distinct(
-            "one_of",
+        let allowed: Distinct<String, str> = Distinct::new(
             allowed.into_iter().map(Into::into).collect(),
-            String::cmp,
+            String::as_str,
+            str::cmp,
+            |s| one_of_twice(s),
         );
+        let listed: MetaValue = allowed.iter().cloned().collect::<Vec<String>>().into();
         self.steps.constraint(move |s| {
-            allowed.binary_search(s).is_err().then(|| {
+            allowed.get(s).is_none().then(|| {
                 Issue::new(codes::NOT_ALLOWED)
-                    .with_meta("allowed", allowed.clone())
+                    .with_meta("allowed", listed.clone())
                     .with_meta("actual", s.clone())
             })
         });
@@ -710,7 +713,7 @@ fn is_email(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MetaValue;
+
     use crate::error::UnwrapIssues;
     use serde_json::Value;
     use serde_json::json;

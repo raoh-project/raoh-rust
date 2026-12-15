@@ -1,5 +1,5 @@
 use super::Json;
-use super::requires::sorted_distinct;
+use super::requires::{Distinct, one_of_twice};
 use super::steps::Steps;
 use super::string::StringDecoder;
 use super::text::{Integral, Source, read_integer};
@@ -275,11 +275,17 @@ impl<T: Integer> IntDecoder<T> {
     /// When a value is in `allowed` twice.
     #[track_caller]
     pub fn one_of(mut self, allowed: impl IntoIterator<Item = T>) -> Self {
-        let allowed = sorted_distinct("one_of", allowed.into_iter().collect(), T::cmp);
+        let allowed = Distinct::new(
+            allowed.into_iter().collect(),
+            |v| v,
+            T::cmp,
+            |v| one_of_twice(Into::<MetaValue>::into(*v)),
+        );
+        let listed: MetaValue = allowed.iter().copied().collect::<Vec<T>>().into();
         self.steps.constraint(move |v| {
-            allowed.binary_search(v).is_err().then(|| {
+            allowed.get(v).is_none().then(|| {
                 Issue::new(codes::NOT_ALLOWED)
-                    .with_meta("allowed", allowed.clone())
+                    .with_meta("allowed", listed.clone())
                     .with_meta("actual", *v)
             })
         });
@@ -501,19 +507,19 @@ impl<F: Float> FloatDecoder<F> {
     /// twice, while -0 and +0 are two values.
     #[track_caller]
     pub fn one_of(mut self, allowed: impl IntoIterator<Item = F>) -> Self {
-        let allowed = sorted_distinct("one_of", allowed.into_iter().collect(), |a: &F, b: &F| {
-            float_order(*a, *b)
-        });
+        let allowed = Distinct::new(
+            allowed.into_iter().collect(),
+            |v| v,
+            |a: &F, b: &F| float_order(*a, *b),
+            |v| one_of_twice(Into::<MetaValue>::into(*v)),
+        );
+        let listed: MetaValue = allowed.iter().copied().collect::<Vec<F>>().into();
         self.steps.constraint(move |v| {
-            // Sorted by `float_order`, which is `Equal` exactly when two floats are the same.
-            allowed
-                .binary_search_by(|a| float_order(*a, *v))
-                .is_err()
-                .then(|| {
-                    Issue::new(codes::NOT_ALLOWED)
-                        .with_meta("allowed", allowed.clone())
-                        .with_meta("actual", *v)
-                })
+            allowed.get(v).is_none().then(|| {
+                Issue::new(codes::NOT_ALLOWED)
+                    .with_meta("allowed", listed.clone())
+                    .with_meta("actual", *v)
+            })
         });
         self
     }

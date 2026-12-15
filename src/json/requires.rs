@@ -1,36 +1,126 @@
-//! The conditions the Raoh Specification's catalogue puts on the arguments of a form, under
-//! `requires`, that more than one method checks. A form that breaks one is not a decoder of the
-//! language, so the method that would build it panics; the input a decoder is given never meets
-//! these checks.
+//! The values and names a form is given when it is built and has to tell apart: the allowed
+//! values of `one_of`, the names of `enum_of`, the tags of `discriminate`. The Raoh
+//! Specification's catalogue requires them to be distinct, so building such a form panics when two
+//! are the same; a decoder looks one up for each value it decodes.
 
-use crate::meta::MetaValue;
 use std::cmp::Ordering;
+use std::fmt;
 
-/// `values` in the order `order` gives, when no two of them are the same.
+/// Values no two of which are the same, sorted, so that one is found by binary search.
 ///
-/// `order` has to give `Equal` for two values exactly when the value model takes them to be the
-/// same: then two values that are the same end up side by side, and looking at each pair of
-/// neighbours finds every repeat. Integers and strings with `Ord`, and floats with `float_order`,
-/// where every NaN is one value and -0 and +0 are two, are such orders.
-///
-/// # Panics
-///
-/// When two of `values` are the same, naming the operation and the value given twice.
-#[track_caller]
-pub(super) fn sorted_distinct<T: Clone + Into<MetaValue>>(
-    operation: &str,
-    mut values: Vec<T>,
-    order: impl Fn(&T, &T) -> Ordering,
-) -> Vec<T> {
-    values.sort_by(&order);
-    if let Some(pair) = values
-        .windows(2)
-        .find(|pair| order(&pair[0], &pair[1]).is_eq())
-    {
-        panic!(
-            "{operation} requires distinct allowed values: {} is given twice",
-            Into::<MetaValue>::into(pair[0].clone())
-        );
+/// The key each value is told apart by and the order of keys are kept with the values, and every
+/// step goes through them: the sort, the check that no two are the same, and the lookup. A lookup
+/// that compares otherwise than the sort did, or goes over every value, cannot be written against
+/// it. `order` gives `Equal` for two keys exactly when the value model takes them to be the same:
+/// then two values that are the same end up side by side, and one pass over the neighbours finds
+/// every repeat. `Ord` on integers and strings, and `float_order`, where every NaN is one value and
+/// -0 and +0 are two, are such orders.
+pub(super) struct Distinct<T, K: ?Sized> {
+    sorted: Vec<T>,
+    key: fn(&T) -> &K,
+    order: fn(&K, &K) -> Ordering,
+}
+
+impl<T, K: ?Sized> Distinct<T, K> {
+    /// `values` sorted by `key` in `order`.
+    ///
+    /// # Panics
+    ///
+    /// When two of `values` have the same key, with what `twice` says of that key.
+    #[track_caller]
+    pub(super) fn new(
+        mut values: Vec<T>,
+        key: fn(&T) -> &K,
+        order: fn(&K, &K) -> Ordering,
+        twice: impl FnOnce(&K) -> String,
+    ) -> Self {
+        values.sort_by(|a, b| order(key(a), key(b)));
+        if let Some(pair) = values
+            .windows(2)
+            .find(|pair| order(key(&pair[0]), key(&pair[1])).is_eq())
+        {
+            panic!("{}", twice(key(&pair[0])));
+        }
+        Distinct {
+            sorted: values,
+            key,
+            order,
+        }
     }
-    values
+
+    /// The value whose key is `key`.
+    pub(super) fn get(&self, key: &K) -> Option<&T> {
+        let (by, order) = (self.key, self.order);
+        self.sorted
+            .binary_search_by(|v| order(by(v), key))
+            .ok()
+            .map(|at| &self.sorted[at])
+    }
+
+    /// The values in the order of their keys.
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.sorted.iter()
+    }
+}
+
+impl<T: Clone, K: ?Sized> Clone for Distinct<T, K> {
+    fn clone(&self) -> Self {
+        Distinct {
+            sorted: self.sorted.clone(),
+            key: self.key,
+            order: self.order,
+        }
+    }
+}
+
+/// The values, as a list; how they are compared is left out.
+impl<T: fmt::Debug, K: ?Sized> fmt::Debug for Distinct<T, K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(&self.sorted).finish()
+    }
+}
+
+/// What a `one_of` given `value` twice panics with.
+pub(super) fn one_of_twice(value: impl fmt::Display) -> String {
+    format!("one_of requires distinct allowed values: {value} is given twice")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ints(values: &[i32]) -> Distinct<i32, i32> {
+        Distinct::new(values.to_vec(), |v| v, i32::cmp, |v| format!("{v} twice"))
+    }
+
+    #[test]
+    fn finds_each_value_and_nothing_else() {
+        let set = ints(&[5, -1, 3, 9]);
+        assert_eq!(set.iter().copied().collect::<Vec<_>>(), [-1, 3, 5, 9]);
+        for v in [-1, 3, 5, 9] {
+            assert_eq!(set.get(&v), Some(&v));
+        }
+        for v in [-2, 0, 4, 10] {
+            assert_eq!(set.get(&v), None);
+        }
+        assert_eq!(ints(&[]).get(&0), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "3 twice")]
+    fn refuses_a_key_given_twice_wherever_it_is() {
+        ints(&[3, 1, 2, 3]);
+    }
+
+    #[test]
+    fn finds_by_key_without_building_one() {
+        let named: Distinct<(String, usize), str> = Distinct::new(
+            vec![("b".into(), 0), ("a".into(), 1)],
+            |(name, _)| name.as_str(),
+            str::cmp,
+            |name| format!("{name} twice"),
+        );
+        assert_eq!(named.get("a"), Some(&("a".to_owned(), 1)));
+        assert_eq!(named.get("c"), None);
+    }
 }

@@ -11,8 +11,8 @@ impl Variants for Anything {
         vec![]
     }
 
-    fn decode_variant(&self, _: &str, _: &Json, _: &Path<'_>) -> Option<Result<(), DecodeError>> {
-        None
+    fn decode_variant(&self, _: usize, _: &Json, _: &Path<'_>) -> Result<(), DecodeError> {
+        Ok(())
     }
 }
 
