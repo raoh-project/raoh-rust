@@ -89,41 +89,6 @@ fn reading_numbers_from_text_allocates_nothing_for_each() {
 }
 
 #[test]
-fn dropping_a_node_allocates_nothing_for_a_flat_array_or_a_chain() {
-    use raoh::json::Node;
-    // Dropping keeps the rest of a level aside only while a container below it is dropped, and a
-    // flat array or a chain with one container on each level has no such rest.
-    let flat: Node = format!(
-        "[{}]",
-        (0..1000)
-            .map(|i| i.to_string())
-            .collect::<Vec<_>>()
-            .join(",")
-    )
-    .parse()
-    .unwrap();
-    assert_eq!(allocations(|| drop(flat)), 0);
-    let chain = (0..1000).fold(Node::Null, |inner, _| Node::Array(vec![inner].into()));
-    assert_eq!(allocations(|| drop(chain)), 0);
-}
-
-#[test]
-fn cloning_a_flat_array_allocates_its_vector_alone() {
-    use raoh::json::Node;
-    // The numbers are copied where they are; no element waits to be filled in.
-    let flat: Node = format!(
-        "[{}]",
-        (0..1000)
-            .map(|i| i.to_string())
-            .collect::<Vec<_>>()
-            .join(",")
-    )
-    .parse()
-    .unwrap();
-    assert_eq!(allocations(|| drop(flat.clone())), 1);
-}
-
-#[test]
 fn matching_a_pattern_again_allocates_nothing() {
     // A matcher is kept between matches, with what it has worked out; one made for each match
     // would allocate its cache every time.

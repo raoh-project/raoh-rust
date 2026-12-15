@@ -63,16 +63,16 @@ mod issue;
 pub mod json;
 mod message;
 mod meta;
-mod nest;
 mod path;
 mod presence;
 mod properties;
+mod shown;
 mod value;
 mod vocabulary;
 
 pub use combinator::{lazy, one_of};
 pub use decoder::{BoxDecoder, Decoder, FnDecoder, Nullish, decoder_fn};
-pub use error::{DecodeError, Stopped};
+pub use error::{DecodeError, Limit, Stopped};
 pub use issue::{Issue, Issues};
 pub use message::{MessageResolver, Messages, PropertiesError};
 pub use meta::{MetaList, MetaRecord, MetaValue};

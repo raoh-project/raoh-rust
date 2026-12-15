@@ -9,7 +9,7 @@ repository = "https://github.com/raoh-project/raoh-rust"
 readme = "README.md"
 keywords = ["decoder", "validation", "json", "parse", "domain"]
 categories = ["parsing", "encoding"]
-exclude = [".github/", "scripts/", "conformance/"]
+exclude = [".github/", "scripts/", "conformance/", "checks/"]
 
 [dependencies]
 serde = "1"
@@ -23,9 +23,6 @@ num-traits = "0.2"
 # White_Space, the temporal grammar and the pattern language.
 notation199x = "0.2.0"
 arrayvec = { version = "0.7", default-features = false }
-# Gives more stack to an operation going down a Node or a MetaValue nested deeper than the
-# thread's stack holds; see src/nest.rs.
-stacker = "0.1.25"
 
 [features]
 # Has serde_json keep every number as the text it was written with, so that the decoders read the

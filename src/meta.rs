@@ -2,7 +2,7 @@
 
 use crate::issue::Issues;
 use crate::message::MessageResolver;
-use crate::nest::{deeper, shown};
+use crate::shown::shown;
 use crate::value::float::{float_message, float_same};
 use crate::{Date, DateTime, Decimal, Instant, OffsetDateTime, Time, Uri, Uuid};
 use serde::{Serialize, Serializer};
@@ -22,9 +22,10 @@ use std::ops::Deref;
 ///
 /// [`Display`](fmt::Display) writes the message form a message template fills a placeholder with.
 ///
-/// A list, a record or issues can be nested as deeply as a program builds them. Dropping,
-/// cloning, comparing, hashing and writing one take no more of the thread's stack for a deeper
-/// one, and `Debug` writes 32 levels of them, and `..` in place of what is below them.
+/// Lists, records and issues are nested at most 256 deep, so dropping, cloning, comparing,
+/// hashing and writing a value take a bounded amount of stack, whatever the value. Building a
+/// [`MetaList`] or [`MetaRecord`] deeper, or giving an issue metadata as deep, panics; a
+/// `one_of` whose `one_of_failed` would hold metadata nested deeper stops the run instead.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum MetaValue {
@@ -64,7 +65,21 @@ pub enum MetaValue {
     Issues(Issues),
 }
 
+/// How deeply lists, records and issues nest in metadata.
+pub(crate) const META_DEPTH: usize = 256;
+
 impl MetaValue {
+    /// How many lists, records and issues are nested in one another here: 0 for a scalar, 1 for
+    /// a list or record of scalars or issues with no nested metadata, and at most 256.
+    pub fn depth(&self) -> usize {
+        match self {
+            MetaValue::List(items) => items.depth as usize,
+            MetaValue::Record(fields) => fields.depth as usize,
+            MetaValue::Issues(issues) => issues.depth(),
+            _ => 0,
+        }
+    }
+
     /// The text, if this is [`String`](Self::String).
     pub fn as_str(&self) -> Option<&str> {
         match self {
@@ -125,12 +140,10 @@ impl<R: MessageResolver + ?Sized> Serialize for JsonOf<'_, MetaValue, R> {
             }
             MetaValue::Float64(v) => float_json(*v, || float_message(*v)).serialize(serializer),
             MetaValue::List(items) => {
-                deeper(|| serializer.collect_seq(items.iter().map(|v| JsonOf(v, resolver))))
+                serializer.collect_seq(items.iter().map(|v| JsonOf(v, resolver)))
             }
-            MetaValue::Record(fields) => {
-                deeper(|| JsonOf(&**fields, resolver).serialize(serializer))
-            }
-            MetaValue::Issues(issues) => deeper(|| JsonOf(issues, resolver).serialize(serializer)),
+            MetaValue::Record(fields) => JsonOf(&**fields, resolver).serialize(serializer),
+            MetaValue::Issues(issues) => JsonOf(issues, resolver).serialize(serializer),
             other => serializer.collect_str(other),
         }
     }
@@ -194,14 +207,17 @@ impl fmt::Display for MetaValue {
             MetaValue::DateTime(d) => write!(f, "{d}"),
             MetaValue::OffsetDateTime(d) => write!(f, "{d}"),
             MetaValue::Instant(i) => write!(f, "{i}"),
-            MetaValue::List(items) => deeper(|| joined(f, "[", items.iter(), "]", |f, v| v.fmt(f))),
+            MetaValue::List(items) => joined(f, "[", items.iter(), "]", |f, v| v.fmt(f)),
             MetaValue::Record(fields) => {
-                deeper(|| joined(f, "{", fields.iter(), "}", |f, (k, v)| write!(f, "{k}={v}")))
+                joined(f, "{", fields.iter(), "}", |f, (k, v)| write!(f, "{k}={v}"))
             }
-            // The lines `Issues` writes, on one line: an issue writes no line break of its own.
-            MetaValue::Issues(issues) => {
-                deeper(|| joined(f, "[", issues.iter(), "]", |f, issue| issue.fmt(f)))
-            }
+            // Each issue's path and message as they are: the specification gives issues no
+            // message form, and the escapes of a log are written once, by what writes the log.
+            MetaValue::Issues(issues) => joined(f, "[", issues.iter(), "]", |f, issue| {
+                let path = issue.path().to_string();
+                let path = if path.is_empty() { "(root)" } else { &path };
+                write!(f, "{path}: {}", issue.message())
+            }),
         }
     }
 }
@@ -234,26 +250,44 @@ impl PartialEq for MetaValue {
 
 impl Eq for MetaValue {}
 
+/// The depth of a list or record holding `values`; panics past [`META_DEPTH`].
+fn depth_over<'a>(values: impl Iterator<Item = &'a MetaValue>) -> u16 {
+    let depth = 1 + values.map(MetaValue::depth).max().unwrap_or(0);
+    assert!(
+        depth <= META_DEPTH,
+        "lists, records and issues are nested at most {META_DEPTH} deep in metadata"
+    );
+    depth as u16
+}
+
 /// The values of a [`MetaValue::List`], in order.
-#[derive(Default)]
-pub struct MetaList(Vec<MetaValue>);
+///
+/// # Panics
+///
+/// Building one panics if a value in it is nested 256 deep.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct MetaList {
+    items: Vec<MetaValue>,
+    depth: u16,
+}
 
 impl MetaList {
     /// The values, owned.
-    pub fn into_vec(mut self) -> Vec<MetaValue> {
-        std::mem::take(&mut self.0)
+    pub fn into_vec(self) -> Vec<MetaValue> {
+        self.items
     }
 }
 
 impl From<Vec<MetaValue>> for MetaList {
     fn from(items: Vec<MetaValue>) -> Self {
-        Self(items)
+        let depth = depth_over(items.iter());
+        Self { items, depth }
     }
 }
 
 impl FromIterator<MetaValue> for MetaList {
     fn from_iter<I: IntoIterator<Item = MetaValue>>(items: I) -> Self {
-        Self(items.into_iter().collect())
+        items.into_iter().collect::<Vec<_>>().into()
     }
 }
 
@@ -261,7 +295,16 @@ impl Deref for MetaList {
     type Target = [MetaValue];
 
     fn deref(&self) -> &[MetaValue] {
-        &self.0
+        &self.items
+    }
+}
+
+impl IntoIterator for MetaList {
+    type Item = MetaValue;
+    type IntoIter = std::vec::IntoIter<MetaValue>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter()
     }
 }
 
@@ -270,70 +313,51 @@ impl<'a> IntoIterator for &'a MetaList {
     type IntoIter = std::slice::Iter<'a, MetaValue>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.items.iter()
     }
 }
 
-impl Drop for MetaList {
-    fn drop(&mut self) {
-        if !self.0.is_empty() {
-            deeper(|| self.0.clear());
-        }
-    }
-}
-
-impl Clone for MetaList {
-    fn clone(&self) -> Self {
-        deeper(|| Self(self.0.clone()))
-    }
-}
-
-impl PartialEq for MetaList {
-    fn eq(&self, other: &Self) -> bool {
-        deeper(|| self.0 == other.0)
-    }
-}
-
-impl Eq for MetaList {}
-
-impl Hash for MetaList {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        deeper(|| self.0.hash(state));
-    }
-}
-
-/// Written as the `Debug` of a `Vec` writes it, for 32 levels.
+/// Written as the `Debug` of a `Vec` writes it, for 32 levels of lists, records and issues, and
+/// `[..]` below them.
 impl fmt::Debug for MetaList {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         shown(
             f,
-            !self.0.is_empty(),
-            |f| f.debug_list().entries(&self.0).finish(),
+            !self.items.is_empty(),
+            |f| self.items.fmt(f),
             |f| f.debug_list().finish_non_exhaustive(),
         )
     }
 }
 
 /// The named values of a [`MetaValue::Record`], in the order of their names.
-#[derive(Default)]
-pub struct MetaRecord(BTreeMap<String, MetaValue>);
+///
+/// # Panics
+///
+/// Building one panics if a value in it is nested 256 deep.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct MetaRecord {
+    fields: BTreeMap<String, MetaValue>,
+    depth: u16,
+}
 
 impl MetaRecord {
     /// The named values, owned.
-    pub fn into_map(mut self) -> BTreeMap<String, MetaValue> {
-        std::mem::take(&mut self.0)
+    pub fn into_map(self) -> BTreeMap<String, MetaValue> {
+        self.fields
     }
 }
 
 impl From<BTreeMap<String, MetaValue>> for MetaRecord {
     fn from(fields: BTreeMap<String, MetaValue>) -> Self {
-        Self(fields)
+        let depth = depth_over(fields.values());
+        Self { fields, depth }
     }
 }
 
 impl FromIterator<(String, MetaValue)> for MetaRecord {
     fn from_iter<I: IntoIterator<Item = (String, MetaValue)>>(fields: I) -> Self {
-        Self(fields.into_iter().collect())
+        fields.into_iter().collect::<BTreeMap<_, _>>().into()
     }
 }
 
@@ -341,7 +365,16 @@ impl Deref for MetaRecord {
     type Target = BTreeMap<String, MetaValue>;
 
     fn deref(&self) -> &BTreeMap<String, MetaValue> {
-        &self.0
+        &self.fields
+    }
+}
+
+impl IntoIterator for MetaRecord {
+    type Item = (String, MetaValue);
+    type IntoIter = std::collections::btree_map::IntoIter<String, MetaValue>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.fields.into_iter()
     }
 }
 
@@ -350,45 +383,18 @@ impl<'a> IntoIterator for &'a MetaRecord {
     type IntoIter = std::collections::btree_map::Iter<'a, String, MetaValue>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.fields.iter()
     }
 }
 
-impl Drop for MetaRecord {
-    fn drop(&mut self) {
-        if !self.0.is_empty() {
-            deeper(|| self.0.clear());
-        }
-    }
-}
-
-impl Clone for MetaRecord {
-    fn clone(&self) -> Self {
-        deeper(|| Self(self.0.clone()))
-    }
-}
-
-impl PartialEq for MetaRecord {
-    fn eq(&self, other: &Self) -> bool {
-        deeper(|| self.0 == other.0)
-    }
-}
-
-impl Eq for MetaRecord {}
-
-impl Hash for MetaRecord {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        deeper(|| self.0.hash(state));
-    }
-}
-
-/// Written as the `Debug` of a `BTreeMap` writes it, for 32 levels.
+/// Written as the `Debug` of a `BTreeMap` writes it, for 32 levels of lists, records and
+/// issues, and `{..}` below them.
 impl fmt::Debug for MetaRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         shown(
             f,
-            !self.0.is_empty(),
-            |f| f.debug_map().entries(&self.0).finish(),
+            !self.fields.is_empty(),
+            |f| self.fields.fmt(f),
             |f| f.debug_map().finish_non_exhaustive(),
         )
     }

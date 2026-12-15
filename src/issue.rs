@@ -1,9 +1,9 @@
 //! What a failed decode reports.
 
 use crate::message::{MessageResolver, Messages};
-use crate::meta::{JsonOf, MetaValue, to_json};
-use crate::nest::{deeper, shown};
+use crate::meta::{JsonOf, META_DEPTH, MetaValue, to_json};
 use crate::path::{Path, Pointer, write_for_log};
+use crate::shown::shown;
 use indexmap::IndexMap;
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::Value;
@@ -83,8 +83,18 @@ impl Issue {
     }
 
     /// This issue with one more entry of metadata.
+    ///
+    /// # Panics
+    ///
+    /// If `value` is nested 256 deep, so that issues holding this issue would be nested deeper
+    /// than metadata is.
     pub fn with_meta(mut self, key: impl Into<String>, value: impl Into<MetaValue>) -> Self {
-        self.inner.meta.insert(key.into(), value.into());
+        let value = value.into();
+        assert!(
+            value.depth() < META_DEPTH,
+            "metadata is nested at most {META_DEPTH} deep, and issues holding this would be deeper"
+        );
+        self.inner.meta.insert(key.into(), value);
         self
     }
 
@@ -114,6 +124,16 @@ impl Issue {
     /// in the order of its keys, as Raoh for Java keeps it.
     pub fn meta(&self) -> &BTreeMap<String, MetaValue> {
         &self.inner.meta
+    }
+
+    /// How deeply the metadata nests: the deepest [`MetaValue::depth`] of its values, 0 for none.
+    pub(crate) fn depth(&self) -> usize {
+        self.inner
+            .meta
+            .values()
+            .map(MetaValue::depth)
+            .max()
+            .unwrap_or(0)
     }
 
     /// This issue marked as a strict decoder's report of a member it does not know.
@@ -204,52 +224,66 @@ impl Serialize for Issue {
 /// Every issue a decode found, in the order it found them.
 ///
 /// A decode that fails returns at least one issue.
-#[derive(Default)]
-pub struct Issues(Vec<Issue>);
+#[derive(Clone, PartialEq, Eq)]
+pub struct Issues {
+    list: Vec<Issue>,
+    /// What [`MetaValue::depth`] gives for these issues.
+    depth: u16,
+}
 
 impl Issues {
     /// No issues.
     pub fn new() -> Self {
-        Self(Vec::new())
+        Self::default()
     }
 
     /// Whether there are none.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.list.is_empty()
     }
 
     /// How many there are.
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.list.len()
     }
 
     /// Each issue in order.
     pub fn iter(&self) -> std::slice::Iter<'_, Issue> {
-        self.0.iter()
+        self.list.iter()
     }
 
     /// The issues as a slice.
     pub fn as_slice(&self) -> &[Issue] {
-        &self.0
+        &self.list
     }
 
     /// Adds `issue` at the end.
     pub fn push(&mut self, issue: Issue) {
-        self.0.push(issue);
+        self.depth = self.depth.max(1 + issue.depth() as u16);
+        self.list.push(issue);
     }
 
     /// Adds every issue of `other` at the end.
-    pub fn merge(&mut self, mut other: Issues) {
-        self.0.append(&mut other.0);
+    pub fn merge(&mut self, other: Issues) {
+        self.depth = self.depth.max(other.depth);
+        self.list.extend(other.list);
     }
 
     /// These issues read as relative to `prefix`.
-    pub fn rebase(mut self, prefix: &Path<'_>) -> Self {
+    pub fn rebase(self, prefix: &Path<'_>) -> Self {
         if prefix.is_root() {
             return self;
         }
-        let issues = std::mem::take(&mut self.0);
-        Self(issues.into_iter().map(|i| i.rebase(prefix)).collect())
+        Self {
+            list: self.list.into_iter().map(|i| i.rebase(prefix)).collect(),
+            depth: self.depth,
+        }
+    }
+
+    /// How deeply these issues nest: one more than the deepest metadata of an issue in them.
+    /// An [`Issue::with_meta`] keeps it at most 256.
+    pub(crate) fn depth(&self) -> usize {
+        self.depth as usize
     }
 
     /// The English messages grouped by the JSON Pointer of their path, in the order each path
@@ -264,7 +298,7 @@ impl Issues {
         resolver: &(impl MessageResolver + ?Sized),
     ) -> IndexMap<String, Vec<String>> {
         let mut grouped: IndexMap<String, Vec<String>> = IndexMap::new();
-        for issue in &self.0 {
+        for issue in &self.list {
             grouped
                 .entry(issue.path().to_string())
                 .or_default()
@@ -286,37 +320,24 @@ impl Issues {
     }
 }
 
-/// Issues can hold issues, through their metadata, as deeply as a program nests them; dropping,
-/// cloning, comparing and writing them with `Debug` go down them as [`MetaValue`] does.
-impl Drop for Issues {
-    fn drop(&mut self) {
-        if !self.0.is_empty() {
-            deeper(|| self.0.clear());
+/// No issues.
+impl Default for Issues {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            depth: 1,
         }
     }
 }
 
-impl Clone for Issues {
-    fn clone(&self) -> Self {
-        deeper(|| Self(self.0.clone()))
-    }
-}
-
-impl PartialEq for Issues {
-    fn eq(&self, other: &Self) -> bool {
-        deeper(|| self.0 == other.0)
-    }
-}
-
-impl Eq for Issues {}
-
-/// Written as the derived `Debug` writes it, for 32 levels.
+/// Written as the derived `Debug` of `Issues(Vec<Issue>)` wrote it, for 32 levels of lists,
+/// records and issues, and `Issues(..)` below them.
 impl fmt::Debug for Issues {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         shown(
             f,
-            !self.0.is_empty(),
-            |f| f.debug_tuple("Issues").field(&self.0).finish(),
+            !self.list.is_empty(),
+            |f| f.debug_tuple("Issues").field(&self.list).finish(),
             |f| f.debug_tuple("Issues").finish_non_exhaustive(),
         )
     }
@@ -324,25 +345,31 @@ impl fmt::Debug for Issues {
 
 impl From<Issue> for Issues {
     fn from(issue: Issue) -> Self {
-        Self(vec![issue])
+        let mut issues = Self::new();
+        issues.push(issue);
+        issues
     }
 }
 
 impl From<Vec<Issue>> for Issues {
     fn from(issues: Vec<Issue>) -> Self {
-        Self(issues)
+        issues.into_iter().collect()
     }
 }
 
 impl FromIterator<Issue> for Issues {
     fn from_iter<T: IntoIterator<Item = Issue>>(iter: T) -> Self {
-        Self(iter.into_iter().collect())
+        let mut issues = Self::new();
+        issues.extend(iter);
+        issues
     }
 }
 
 impl Extend<Issue> for Issues {
     fn extend<T: IntoIterator<Item = Issue>>(&mut self, iter: T) {
-        self.0.extend(iter);
+        for issue in iter {
+            self.push(issue);
+        }
     }
 }
 
@@ -350,8 +377,8 @@ impl IntoIterator for Issues {
     type Item = Issue;
     type IntoIter = std::vec::IntoIter<Issue>;
 
-    fn into_iter(mut self) -> Self::IntoIter {
-        std::mem::take(&mut self.0).into_iter()
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.into_iter()
     }
 }
 
@@ -360,13 +387,13 @@ impl<'a> IntoIterator for &'a Issues {
     type IntoIter = std::slice::Iter<'a, Issue>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.list.iter()
     }
 }
 
 impl fmt::Display for Issues {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, issue) in self.0.iter().enumerate() {
+        for (i, issue) in self.list.iter().enumerate() {
             if i > 0 {
                 f.write_str("\n")?;
             }

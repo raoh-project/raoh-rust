@@ -88,8 +88,8 @@ assert_eq!(
 ```
 
 A decode that gives no value gives a `DecodeError`: `DecodeError::Issues` for input that does
-not conform, or `DecodeError::Stopped` for a run that went deeper into `lazy` decoders than a run
-goes (see [Recursive structures](#recursive-structures)). `Issues` implements `std::error::Error`
+not conform, or `DecodeError::Stopped` for a run that would have gone past a limit of a run
+(see [Recursive structures](#recursive-structures)). `Issues` implements `std::error::Error`
 and `serde::Serialize`, so it can be returned from a handler or written out as the response body
 as it is.
 
@@ -147,6 +147,7 @@ Raoh for Java resolves these issues too.
 
 `meta` holds each value with its type, as a `MetaValue`: a `float` bound of 0.1 is the `f32`
 nearest 0.1 and appears in a message as `0.1`, a decimal keeps its scale, and a date is a date.
+Lists, records and issues nest in it at most 256 deep; building a deeper one panics.
 
 `Issues` keeps them in the order they were found. `flatten()` groups the English messages by
 path, and `to_json()` gives the `[{"path", "code", "message", "meta"}]` form, which is also what
@@ -390,6 +391,11 @@ stopped run is not an issue: `recover` does not replace it, `one_of` does not tr
 candidate, and `object`, tuples, `list` and `dict` neither gather it nor go on. Nothing converts a
 `Stopped` into `Issues`.
 
+A run also stops at a `one_of` whose `one_of_failed` would hold metadata nested more than 256
+deep. Each `one_of` that fails inside a candidate of another nests the issues three levels
+deeper, so a decoder failing through a `one_of` at every level of 85 nested arrays stops there,
+with `Stopped::exceeded` giving `Limit::Metadata` and the path of that `one_of`.
+
 The count travels in the `Path` a decoder is given. A decoder you write passes that path, or one
 made from it with `key` or `index`, to the decoders it calls, and passes their stop on, as `?`
 does. A decode started from `Path::ROOT`, as `decode` is, begins a run of its own with its own
@@ -441,13 +447,11 @@ almost every number is, so reading a number allocates nothing. Every object keep
 the order written. A name written twice in one object, and arrays and objects nested more than
 128 deep, are `invalid_format`, as is text that is not JSON.
 
-A program can build a `Node` nested deeper than that, from `Node::Array` with a
-`raoh::json::JsonArray` and `Node::Object` with a `raoh::json::JsonObject`, and a `MetaValue` as
-deep. Dropping, cloning, comparing, hashing and writing one go on on more stack, which the
-`stacker` crate gives, when the thread's runs low, so a deeper value takes more memory and not
-more of the thread's stack; `Debug` writes 32 levels and `..` in place of what is below them.
-`stacker` builds with a C compiler, and on a target it cannot give more stack on, these go on the
-thread's stack.
+A program builds a `Node` from `Node::Array` with a `raoh::json::JsonArray` and `Node::Object`
+with a `raoh::json::JsonObject`, nested at most as deeply: `JsonArray::new` and `JsonObject::new`
+refuse to build one deeper, so every node is one that dropping, cloning, formatting and decoding go
+down within a bounded stack. `Debug` writes 32 levels of arrays and objects, and `..` in place of
+what is below them.
 
 `serde_json::Value` is one too, for an application that already has one, from a web framework
 for instance. Its numbers keep their text only with `serde_json`'s `arbitrary_precision` feature,

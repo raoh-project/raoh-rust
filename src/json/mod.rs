@@ -49,7 +49,7 @@ pub use decimal::{DecimalDecoder, decimal};
 pub use dict::{Dict, dict};
 pub use ext::{JsonDecoderExt, ListDecoder, Nullable, ToSet};
 pub use input::{Elements, Input, Json, Members, Number, View, is_missing, missing};
-pub use node::{JsonArray, JsonObject, Lexeme, Node};
+pub use node::{BuildError, JsonArray, JsonObject, Lexeme, Node};
 pub use number::{
     F32Decoder, F64Decoder, FloatDecoder, IntDecoder, Integer, SignedInteger, f32, f64, i32, i64,
     u32, u64,

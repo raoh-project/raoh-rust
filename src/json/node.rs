@@ -2,11 +2,10 @@
 
 use super::input::{Elements, Input, Json, Members, Number, View, is_number, number_end};
 use crate::issue::Issue;
-use crate::nest::{deeper, shown};
+use crate::shown::shown;
 use crate::{codes, message_keys};
 use arrayvec::ArrayString;
 use std::fmt;
-use std::mem;
 use std::ops::{ControlFlow, Deref};
 use std::str::FromStr;
 
@@ -25,9 +24,9 @@ use std::str::FromStr;
 /// assert_eq!((price.to_string(), delta.is_sign_negative()), ("1.50".to_owned(), true));
 /// ```
 ///
-/// A node built in a program can be nested deeper than [`from_str`](super::from_str) reads.
-/// Dropping and cloning it take no more of the thread's stack for a deeper node, and `Debug`
-/// writes 32 levels of arrays and objects, and `..` in place of what is below them.
+/// Arrays and objects are nested at most 128 deep, as deeply as [`from_str`](super::from_str)
+/// reads them: [`JsonArray::new`] and [`JsonObject::new`] refuse to build one deeper. So dropping,
+/// cloning, formatting and decoding a node take a bounded amount of stack, whatever the node.
 #[derive(Clone, Debug)]
 pub enum Node {
     /// `null`.
@@ -43,6 +42,52 @@ pub enum Node {
     /// An object.
     Object(JsonObject),
 }
+
+impl Node {
+    /// How many arrays and objects are nested in one another here: 0 for a scalar, 1 for an array
+    /// or object of scalars, and at most 128.
+    pub fn depth(&self) -> usize {
+        match self {
+            Node::Array(a) => a.depth as usize,
+            Node::Object(o) => o.depth as usize,
+            _ => 0,
+        }
+    }
+}
+
+/// The depth of an array or object holding `nodes`, or `TooDeep` past [`DEPTH`].
+fn depth_over<'a>(nodes: impl Iterator<Item = &'a Node>) -> Result<u8, BuildError> {
+    let depth = 1 + nodes.map(Node::depth).max().unwrap_or(0);
+    if depth > DEPTH {
+        return Err(BuildError::TooDeep);
+    }
+    Ok(depth as u8)
+}
+
+/// Why [`JsonArray::new`] or [`JsonObject::new`] did not build an array or an object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BuildError {
+    /// The object would have this name twice.
+    NameTwice(String),
+    /// An element or member is nested 128 deep already, so the array or object would be nested
+    /// deeper than a node is.
+    TooDeep,
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BuildError::NameTwice(name) => write!(f, "the name {name:?} is there twice"),
+            BuildError::TooDeep => write!(
+                f,
+                "arrays and objects would be nested more than {DEPTH} deep"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}
 
 impl Input for Node {
     fn view(&self) -> View<'_> {
@@ -62,30 +107,46 @@ impl Input for Node {
 /// ```
 /// use raoh::json::{JsonArray, Node};
 ///
-/// let array: JsonArray = vec![Node::Null, Node::Bool(true)].into();
+/// let array = JsonArray::new(vec![Node::Null, Node::Bool(true)]).unwrap();
 /// assert_eq!(array.len(), 2);
 /// let elements: Vec<Node> = array.into_vec();
 /// assert!(matches!(elements[1], Node::Bool(true)));
 /// ```
-#[derive(Default)]
-pub struct JsonArray(Vec<Node>);
+#[derive(Clone)]
+pub struct JsonArray {
+    elements: Vec<Node>,
+    /// What [`Node::depth`] gives for this array.
+    depth: u8,
+}
 
 impl JsonArray {
+    /// An array of `elements`, or [`BuildError::TooDeep`] if one of them is nested 128 deep.
+    pub fn new(elements: Vec<Node>) -> Result<Self, BuildError> {
+        let depth = depth_over(elements.iter())?;
+        Ok(Self { elements, depth })
+    }
+
     /// The elements, owned.
-    pub fn into_vec(mut self) -> Vec<Node> {
-        mem::take(&mut self.0)
+    pub fn into_vec(self) -> Vec<Node> {
+        self.elements
     }
 }
 
-impl From<Vec<Node>> for JsonArray {
-    fn from(elements: Vec<Node>) -> Self {
-        Self(elements)
+/// The empty array.
+impl Default for JsonArray {
+    fn default() -> Self {
+        Self {
+            elements: Vec::new(),
+            depth: 1,
+        }
     }
 }
 
-impl FromIterator<Node> for JsonArray {
-    fn from_iter<I: IntoIterator<Item = Node>>(elements: I) -> Self {
-        Self(elements.into_iter().collect())
+impl TryFrom<Vec<Node>> for JsonArray {
+    type Error = BuildError;
+
+    fn try_from(elements: Vec<Node>) -> Result<Self, BuildError> {
+        Self::new(elements)
     }
 }
 
@@ -93,7 +154,7 @@ impl Deref for JsonArray {
     type Target = [Node];
 
     fn deref(&self) -> &[Node] {
-        &self.0
+        &self.elements
     }
 }
 
@@ -102,7 +163,7 @@ impl IntoIterator for JsonArray {
     type IntoIter = std::vec::IntoIter<Node>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.into_vec().into_iter()
+        self.elements.into_iter()
     }
 }
 
@@ -111,41 +172,28 @@ impl<'a> IntoIterator for &'a JsonArray {
     type IntoIter = std::slice::Iter<'a, Node>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.elements.iter()
     }
 }
 
 impl Elements for JsonArray {
     fn len(&self) -> usize {
-        self.0.len()
+        self.elements.len()
     }
 
     fn element(&self, index: usize) -> Option<&Json> {
-        self.0.get(index).map(|v| v as &Json)
+        self.elements.get(index).map(|v| v as &Json)
     }
 }
 
-impl Drop for JsonArray {
-    fn drop(&mut self) {
-        if !self.0.is_empty() {
-            deeper(|| self.0.clear());
-        }
-    }
-}
-
-impl Clone for JsonArray {
-    fn clone(&self) -> Self {
-        deeper(|| Self(self.0.clone()))
-    }
-}
-
-/// Written as the derived `Debug` of a `Vec` writes it, for 32 levels.
+/// Written as the `Debug` of the elements' `Vec` writes it, for 32 levels of arrays and objects,
+/// and `[..]` below them.
 impl fmt::Debug for JsonArray {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         shown(
             f,
-            !self.0.is_empty(),
-            |f| f.debug_list().entries(&self.0).finish(),
+            !self.elements.is_empty(),
+            |f| self.elements.fmt(f),
             |f| f.debug_list().finish_non_exhaustive(),
         )
     }
@@ -208,27 +256,35 @@ impl std::fmt::Display for Lexeme {
 }
 
 /// The members of a JSON object, in the order they were written, with no name twice.
-#[derive(Default)]
+#[derive(Clone)]
 pub struct JsonObject {
     members: Vec<(String, Node)>,
     /// For an object of more than [`SCANNED`] members, the positions of the members sorted by
     /// name; empty otherwise.
     by_name: Box<[u32]>,
+    /// What [`Node::depth`] gives for this object.
+    depth: u8,
 }
 
 /// The most members an object is looked up in one by one, rather than through its sorted names.
 const SCANNED: usize = 8;
 
 impl JsonObject {
-    /// An object of `members`, in that order, or the name that is there twice.
-    pub fn new(members: Vec<(String, Node)>) -> Result<Self, String> {
-        Self::build(members).map_err(|(members, twice)| members[twice].0.clone())
+    /// An object of `members`, in that order, or [`BuildError::NameTwice`] with the first name
+    /// that is there twice, or [`BuildError::TooDeep`] if a value is nested 128 deep.
+    pub fn new(members: Vec<(String, Node)>) -> Result<Self, BuildError> {
+        let depth = depth_over(members.iter().map(|m| &m.1))?;
+        Self::build(members, depth)
+            .map_err(|(members, twice)| BuildError::NameTwice(members[twice].0.clone()))
     }
 
-    /// An object of `members`, or them back with the position of the first member whose name an
-    /// earlier one has.
+    /// An object of `members`, nested `depth` deep, or them back with the position of the first
+    /// member whose name an earlier one has.
     #[allow(clippy::type_complexity)]
-    fn build(members: Vec<(String, Node)>) -> Result<Self, (Vec<(String, Node)>, usize)> {
+    fn build(
+        members: Vec<(String, Node)>,
+        depth: u8,
+    ) -> Result<Self, (Vec<(String, Node)>, usize)> {
         let name = |i: u32| members[i as usize].0.as_str();
         let (twice, by_name) = if members.len() > SCANNED {
             let mut sorted: Vec<u32> = (0..members.len() as u32).collect();
@@ -246,7 +302,11 @@ impl JsonObject {
         };
         match twice {
             Some(twice) => Err((members, twice)),
-            None => Ok(Self { members, by_name }),
+            None => Ok(Self {
+                members,
+                by_name,
+                depth,
+            }),
         }
     }
 
@@ -282,24 +342,19 @@ impl JsonObject {
     }
 }
 
-impl Drop for JsonObject {
-    fn drop(&mut self) {
-        if !self.members.is_empty() {
-            deeper(|| self.members.clear());
+/// The empty object.
+impl Default for JsonObject {
+    fn default() -> Self {
+        Self {
+            members: Vec::new(),
+            by_name: Box::default(),
+            depth: 1,
         }
     }
 }
 
-impl Clone for JsonObject {
-    fn clone(&self) -> Self {
-        deeper(|| Self {
-            members: self.members.clone(),
-            by_name: self.by_name.clone(),
-        })
-    }
-}
-
-/// Written as the derived `Debug` writes it, for 32 levels.
+/// Written as the derived `Debug` wrote it, with the members and the sorted names, for 32 levels
+/// of arrays and objects, and `JsonObject { .. }` below them.
 impl fmt::Debug for JsonObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         shown(
@@ -432,7 +487,7 @@ impl<'a> Reader<'a> {
         self.space();
         if self.bytes.get(self.at) == Some(&b']') {
             self.at += 1;
-            return Ok(Node::Array(elements.into()));
+            return Ok(Node::Array(JsonArray::default()));
         }
         loop {
             elements.push(self.value()?);
@@ -441,7 +496,9 @@ impl<'a> Reader<'a> {
                 Some(b',') => self.at += 1,
                 Some(b']') => {
                     self.at += 1;
-                    return Ok(Node::Array(elements.into()));
+                    // The reader goes no deeper than a node is nested.
+                    let depth = depth_over(elements.iter()).expect("read within DEPTH");
+                    return Ok(Node::Array(JsonArray { elements, depth }));
                 }
                 _ => return Err(Stop(self.at)),
             }
@@ -478,7 +535,8 @@ impl<'a> Reader<'a> {
             }
         }
         self.at += 1;
-        JsonObject::build(members)
+        let depth = depth_over(members.iter().map(|m| &m.1)).expect("read within DEPTH");
+        JsonObject::build(members, depth)
             .map(Node::Object)
             .map_err(|(_, twice)| Stop(starts[twice]))
     }

@@ -1,34 +1,33 @@
-//! A `Node` and a `MetaValue` can be nested as deeply as a program builds them, deeper than
-//! `from_str` reads. Dropping, cloning, comparing, hashing and writing one take no more of the
-//! thread's stack for a deeper one, and `Debug` writes 32 levels. Each test runs on a thread whose
-//! stack is far smaller than the default, so that an implementation that goes one call deeper for
-//! each level on that stack cannot pass by fitting into a large one.
+//! A `Node` nests arrays and objects at most 128 deep, as deeply as `from_str` reads them, and a
+//! `MetaValue` nests lists, records and issues at most 256 deep. Building a deeper one fails, so
+//! that every operation on one fits a bounded stack, on every target: these tests run each on the
+//! deepest values, on a thread with a small stack, and the derived implementations go down them
+//! with a call for each level.
 
 use raoh::json::prelude::*;
-use raoh::json::{JsonArray, JsonObject, Node};
-use raoh::{DecodeError, Issue, Issues, MetaValue};
+use raoh::json::{BuildError, JsonArray, JsonObject, Node};
+use raoh::{BoxDecoder, DecodeError, Issue, Issues, Limit, MetaValue, lazy};
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
-const DEEP: usize = 10_000;
+/// How deeply a node nests.
+const NODE: usize = 128;
 
-fn on_a_small_stack(test: impl FnOnce() + Send + 'static) {
+/// How deeply metadata nests.
+const META: usize = 256;
+
+fn on_a_stack_of(kib: usize, test: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
-        .stack_size(256 * 1024)
+        .stack_size(kib * 1024)
         .spawn(test)
         .unwrap()
         .join()
         .unwrap();
 }
 
-/// `levels` containers, each holding the next and what `around` puts beside it, with `null` at the
-/// bottom. `around(level, inner)` wraps `inner` in the container of that level.
-fn nested(levels: usize, around: impl Fn(usize, Node) -> Node) -> Node {
-    (0..levels).fold(Node::Null, |inner, level| around(levels - 1 - level, inner))
-}
-
 fn array(elements: Vec<Node>) -> Node {
-    Node::Array(elements.into())
+    Node::Array(JsonArray::new(elements).unwrap())
 }
 
 fn object(members: Vec<(&str, Node)>) -> Node {
@@ -43,65 +42,51 @@ fn number(text: &str) -> Node {
     text.parse().unwrap()
 }
 
-fn arrays(levels: usize) -> Node {
-    nested(levels, |_, inner| array(vec![inner]))
+/// `levels` containers, each holding the next and what `around` puts beside it, with `null` at the
+/// bottom. `around(level, inner)` wraps `inner` in the container of that level.
+fn nested(levels: usize, around: impl Fn(usize, Node) -> Node) -> Node {
+    (0..levels).fold(Node::Null, |inner, level| around(levels - 1 - level, inner))
 }
 
-fn objects(levels: usize) -> Node {
-    nested(levels, |_, inner| object(vec![("a", inner)]))
-}
-
-fn alternating(levels: usize) -> Node {
-    nested(levels, |level, inner| {
-        if level % 2 == 0 {
-            array(vec![inner])
-        } else {
-            object(vec![("a", inner)])
-        }
-    })
-}
-
-/// Each level an array of a number naming its level, the next level, and a string.
-fn with_siblings(levels: usize) -> Node {
-    nested(levels, |level, inner| {
-        array(vec![
-            number(&level.to_string()),
-            inner,
-            Node::String("s".into()),
-        ])
-    })
-}
-
-/// Each level an object with containers on both sides of the next level, holding what names
-/// the level, and an empty array and an empty object: copying or dropping a level has to come
-/// back to it for what is after the next level.
-fn branching(levels: usize) -> Node {
-    nested(levels, |level, inner| {
-        let n = || number(&level.to_string());
-        object(vec![
-            (
-                "left",
-                array(vec![
-                    n(),
-                    object(vec![("k", array(vec![n(), Node::String("s".into())]))]),
-                ]),
-            ),
-            ("next", inner),
-            (
-                "right",
-                object(vec![
-                    ("m", array(vec![n()])),
-                    ("e", array(vec![])),
-                    ("o", object(vec![])),
-                ]),
-            ),
-        ])
-    })
+/// Nodes `levels` deep: arrays, objects, the two in turn, arrays with scalars beside the next
+/// level, and objects with containers on both sides of it, three deep at the bottom.
+fn nodes(levels: usize) -> [Node; 5] {
+    [
+        nested(levels, |_, inner| array(vec![inner])),
+        nested(levels, |_, inner| object(vec![("a", inner)])),
+        nested(levels, |level, inner| {
+            if level % 2 == 0 {
+                array(vec![inner])
+            } else {
+                object(vec![("a", inner)])
+            }
+        }),
+        nested(levels, |level, inner| {
+            array(vec![
+                number(&level.to_string()),
+                inner,
+                Node::String("s".into()),
+            ])
+        }),
+        nested(levels - 3, |level, inner| {
+            let n = || number(&level.to_string());
+            object(vec![
+                (
+                    "left",
+                    array(vec![n(), object(vec![("k", array(vec![n()]))])]),
+                ),
+                ("next", inner),
+                (
+                    "right",
+                    object(vec![("e", array(vec![])), ("o", object(vec![]))]),
+                ),
+            ])
+        }),
+    ]
 }
 
 /// Whether `a` and `b` are the same value: of the same kind, with the same lexemes and text, the
 /// same elements, and the same members in the same order, each of which `get` finds by its name.
-/// Goes over both with a list of its own, so it takes no more stack for a deeper node.
 fn same(a: &Node, b: &Node) -> Result<(), String> {
     let mut pairs = vec![(a, b, 0)];
     while let Some((a, b, depth)) = pairs.pop() {
@@ -115,7 +100,7 @@ fn same(a: &Node, b: &Node) -> Result<(), String> {
             }
             (Node::Object(x), Node::Object(y)) if x.len() == y.len() => {
                 for ((name, x), (other, y)) in x.iter().zip(y.iter()) {
-                    if name != other || !std::ptr::eq(b_get(b, name), y) {
+                    if name != other || !std::ptr::eq(y_get(y_object(b), name), y) {
                         return Err(format!(
                             "{depth} levels down: member {name} against {other}"
                         ));
@@ -123,154 +108,66 @@ fn same(a: &Node, b: &Node) -> Result<(), String> {
                     pairs.push((x, y, depth + 1));
                 }
             }
-            _ => {
-                return Err(format!(
-                    "{depth} levels down: {} against {}",
-                    kind(a),
-                    kind(b)
-                ));
-            }
+            _ => return Err(format!("{depth} levels down: {a:?} against {b:?}")),
         }
     }
     Ok(())
 }
 
-/// The member `name` of the object `node`, as `get` finds it.
-fn b_get<'a>(node: &'a Node, name: &str) -> &'a Node {
+fn y_object(node: &Node) -> &JsonObject {
     let Node::Object(object) = node else {
         unreachable!()
     };
+    object
+}
+
+fn y_get<'a>(object: &'a JsonObject, name: &str) -> &'a Node {
     object.get(name).expect("a member get finds")
 }
 
-fn kind(node: &Node) -> String {
-    match node {
-        Node::Array(a) => format!("an array of {}", a.len()),
-        Node::Object(o) => format!("an object of {}", o.len()),
-        scalar => format!("{scalar:?}"),
+#[test]
+fn a_node_is_nested_at_most_as_deep_as_from_str_reads() {
+    for deepest in nodes(NODE) {
+        assert_eq!(deepest.depth(), NODE);
+        let refused = match deepest {
+            node @ Node::Array(_) => JsonArray::new(vec![node]).err(),
+            node => JsonObject::new(vec![("a".to_owned(), node)]).err(),
+        };
+        assert_eq!(refused, Some(BuildError::TooDeep));
     }
-}
+    // An empty array or object is a level too.
+    let empty = (1..NODE).fold(Node::Array(JsonArray::default()), |inner, _| {
+        array(vec![inner])
+    });
+    assert_eq!(empty.depth(), NODE);
+    assert!(JsonArray::new(vec![empty]).is_err());
+    assert!(JsonArray::try_from(vec![Node::Object(JsonObject::default())]).is_ok());
 
-fn shapes(levels: usize) -> [Node; 5] {
-    [
-        arrays(levels),
-        objects(levels),
-        alternating(levels),
-        with_siblings(levels),
-        branching(levels),
-    ]
-}
-
-/// How many levels `branching` goes in [`deep_shapes`]. It is there for the containers beside
-/// the next level, which a copy or a drop has to come back for, and the levels below the first
-/// few dozen, which are copied and dropped otherwise than those above them; the other shapes,
-/// [`DEEP`] levels, are there for the stack.
-const BRANCHING: usize = 1_000;
-
-fn deep_shapes() -> [Node; 5] {
-    [
-        arrays(DEEP),
-        objects(DEEP),
-        alternating(DEEP),
-        with_siblings(DEEP),
-        branching(BRANCHING),
-    ]
+    let read: Node = ("[".repeat(NODE) + &"]".repeat(NODE)).parse().unwrap();
+    assert_eq!(read.depth(), NODE);
+    assert_eq!(number("1").depth(), 0);
 }
 
 #[test]
-fn a_deep_node_is_dropped() {
-    on_a_small_stack(|| {
-        for deep in deep_shapes() {
-            drop(deep);
+fn an_object_is_refused_for_a_name_given_twice() {
+    let members = vec![("a".to_owned(), Node::Null), ("a".to_owned(), Node::Null)];
+    assert_eq!(
+        JsonObject::new(members).unwrap_err(),
+        BuildError::NameTwice("a".to_owned())
+    );
+}
+
+#[test]
+fn every_operation_on_the_deepest_node_fits_a_small_stack() {
+    on_a_stack_of(256, || {
+        for node in nodes(NODE) {
+            let copy = node.clone();
+            same(&node, &copy).unwrap();
+            assert!(format!("{node:?}").len() > NODE);
+            assert!(format!("{node:#?}").len() > NODE);
+            drop(node);
+            drop(copy);
         }
-        let Node::Object(deep) = objects(DEEP) else {
-            unreachable!()
-        };
-        drop(deep);
-        let Node::Array(deep) = arrays(DEEP) else {
-            unreachable!()
-        };
-        drop(deep.into_iter());
-    });
-}
-
-#[test]
-fn a_deep_value_in_an_object_refused_for_a_name_given_twice_is_dropped() {
-    on_a_small_stack(|| {
-        let members = vec![("a".to_owned(), arrays(DEEP)), ("a".to_owned(), Node::Null)];
-        assert_eq!(JsonObject::new(members).unwrap_err(), "a");
-    });
-}
-
-#[test]
-fn input_a_run_stopped_in_is_dropped_after_it() {
-    on_a_small_stack(|| {
-        fn lists() -> BoxDecoder<Json, usize> {
-            lazy(lists).list().map(|inner| inner.len()).boxed()
-        }
-        let input = arrays(DEEP);
-        assert!(matches!(
-            lists().decode(&input),
-            Err(DecodeError::Stopped(_))
-        ));
-        drop(input);
-    });
-}
-
-#[test]
-fn a_deep_node_is_cloned_whole() {
-    on_a_small_stack(|| {
-        for deep in deep_shapes() {
-            same(&deep, &deep.clone()).unwrap();
-        }
-    });
-}
-
-#[test]
-fn same_tells_a_node_from_one_that_differs_deep_inside() {
-    on_a_small_stack(|| {
-        let deeper = |change: Node| {
-            nested(DEEP, |level, inner| match level {
-                l if l == DEEP - 1 => object(vec![("k", change.clone())]),
-                _ => array(vec![inner, array(vec![])]),
-            })
-        };
-        same(&deeper(number("1.0")), &deeper(number("1.0"))).unwrap();
-        assert!(same(&deeper(number("1.0")), &deeper(number("1"))).is_err());
-        assert!(same(&deeper(array(vec![])), &deeper(object(vec![]))).is_err());
-        assert!(same(&branching(3), &branching(4)).is_err());
-    });
-}
-
-#[test]
-fn a_clone_keeps_every_lexeme_name_order_and_lookup() {
-    on_a_small_stack(|| {
-        let text = r#"{"z": [1.50, -0, 1e400, "s", true, null, {}],
-            "m0":0,"m1":1,"m2":2,"m3":3,"m4":4,"m5":5,"m6":6,"m7":7,"m8":8, "a": {"b": [12345678901234567890123456789]}}"#;
-        let node: Node = text.parse().unwrap();
-        let copy = node.clone();
-        same(&node, &copy).unwrap();
-        let Node::Object(copy) = copy else {
-            unreachable!()
-        };
-        assert!(matches!(copy.get("m8"), Some(Node::Number(l)) if l.as_str() == "8"));
-        assert!(copy.get("x").is_none());
-    });
-}
-
-#[test]
-fn a_deep_array_or_object_cloned_on_its_own_is_cloned_whole() {
-    on_a_small_stack(|| {
-        let Node::Array(deep) = arrays(DEEP) else {
-            unreachable!()
-        };
-        let copy: JsonArray = deep.clone();
-        same(&Node::Array(deep), &Node::Array(copy)).unwrap();
-        let Node::Object(deep) = branching(BRANCHING) else {
-            unreachable!()
-        };
-        let copy: JsonObject = deep.clone();
-        same(&Node::Object(deep), &Node::Object(copy)).unwrap();
     });
 }
 
@@ -287,50 +184,12 @@ fn debug_writes_the_shape_the_derived_one_wrote() {
 }
 
 #[test]
-fn debug_writes_32_levels_and_dots_below_them() {
-    on_a_small_stack(|| {
-        let shown = |node: &Node| format!("{node:?}");
-        let full = shown(&arrays(32));
-        assert_eq!(full, "Array([".repeat(32) + "Null" + &"])".repeat(32));
-        let cut = shown(&arrays(33));
-        assert_eq!(cut, "Array([".repeat(32) + "Array([..])" + &"])".repeat(32));
-        assert_eq!(
-            shown(&objects(33)),
-            "Object(JsonObject { members: [(\"a\", ".repeat(32)
-                + "Object(JsonObject { .. })"
-                + &")], by_name: [] })".repeat(32)
-        );
-        // Below the levels written, an empty array or object is written whole.
-        let empty_below = nested(32, |level, inner| match level {
-            31 => array(vec![array(vec![])]),
-            _ => array(vec![inner]),
-        });
-        assert!(shown(&empty_below).ends_with(&("Array([])".to_owned() + &"])".repeat(32))));
-
-        // What is written of a node stops growing 32 levels down, however deep it goes.
-        for (deep, shallower) in deep_shapes().iter().zip(shapes(40).iter()) {
-            assert_eq!(format!("{deep:?}"), format!("{shallower:?}"));
-            assert_eq!(format!("{deep:#?}"), format!("{shallower:#?}"));
-            assert!(format!("{deep:?}").contains(".."));
-        }
-        let Node::Array(deep) = arrays(DEEP) else {
-            unreachable!()
-        };
-        assert!(format!("{deep:?}").contains("[..]"));
-        let Node::Object(deep) = objects(DEEP) else {
-            unreachable!()
-        };
-        assert!(format!("{deep:?}").contains("JsonObject { .. }"));
-    });
-}
-
-#[test]
 fn an_array_reads_as_its_elements() {
-    let array: JsonArray = vec![number("1"), number("2")].into();
+    let array = JsonArray::new(vec![number("1"), number("2")]).unwrap();
     let decoded = i64().list().decode(&Node::Array(array.clone()));
     assert_eq!(decoded, Ok(vec![1, 2]));
-    let collected: JsonArray = array.iter().cloned().collect();
-    assert_eq!(collected.len(), 2);
+    assert_eq!(array.len(), 2);
+    assert_eq!(array.into_iter().count(), 2);
     assert!(JsonArray::default().is_empty());
 }
 
@@ -341,7 +200,7 @@ mod with_elements_in_scope {
 
     #[test]
     fn get_on_an_array_gives_a_node() {
-        let array: JsonArray = vec![Node::Null, Node::Bool(true)].into();
+        let array = JsonArray::new(vec![Node::Null, Node::Bool(true)]).unwrap();
         let element: Option<&Node> = array.get(1);
         assert!(matches!(element, Some(Node::Bool(true))));
         assert_eq!(array.len(), Elements::len(&array));
@@ -350,39 +209,40 @@ mod with_elements_in_scope {
     }
 }
 
-/// A list holding `inner` and a value beside it.
 fn list(inner: MetaValue) -> MetaValue {
     MetaValue::List(vec![inner, MetaValue::Bool(true)].into())
 }
 
-/// A record holding `inner` and a value beside it.
 fn record(inner: MetaValue) -> MetaValue {
     let fields = [("next".to_owned(), inner), ("n".to_owned(), 1.into())];
     MetaValue::Record(BTreeMap::from(fields).into())
 }
 
-/// Issues of one issue whose metadata holds `inner`.
 fn issues(inner: MetaValue) -> MetaValue {
     MetaValue::Issues(Issue::new("deep").with_meta("next", inner).into())
 }
 
-/// `levels` of `around`, with `bottom` at the bottom.
-fn nested_meta(
-    levels: usize,
-    bottom: i64,
-    around: impl Fn(usize, MetaValue) -> MetaValue,
-) -> MetaValue {
-    (0..levels).fold(MetaValue::Int(bottom), |inner, level| around(level, inner))
+/// Issues whose message writes `inner`.
+fn written(inner: MetaValue) -> MetaValue {
+    MetaValue::Issues(
+        Issue::new(raoh::codes::TOO_SHORT)
+            .with_meta("min", inner)
+            .into(),
+    )
 }
 
-/// Values `levels` deep of lists alone, records alone, issues alone, and the three in turn, so
-/// that each of the three is gone down on its own.
-fn metas(levels: usize, bottom: i64) -> [MetaValue; 4] {
+/// Values `levels` deep, with `bottom` at the bottom: lists alone, records alone, issues alone,
+/// issues whose messages write the issues below them, and lists, records and issues in turn.
+fn metas(levels: usize, bottom: i64) -> [MetaValue; 5] {
+    let nested = |around: &dyn Fn(usize, MetaValue) -> MetaValue| {
+        (0..levels).fold(MetaValue::Int(bottom), |inner, level| around(level, inner))
+    };
     [
-        nested_meta(levels, bottom, |_, inner| list(inner)),
-        nested_meta(levels, bottom, |_, inner| record(inner)),
-        nested_meta(levels, bottom, |_, inner| issues(inner)),
-        nested_meta(levels, bottom, |level, inner| match level % 3 {
+        nested(&|_, inner| list(inner)),
+        nested(&|_, inner| record(inner)),
+        nested(&|_, inner| issues(inner)),
+        nested(&|_, inner| written(inner)),
+        nested(&|level, inner| match level % 3 {
             0 => list(inner),
             1 => record(inner),
             _ => issues(inner),
@@ -390,101 +250,73 @@ fn metas(levels: usize, bottom: i64) -> [MetaValue; 4] {
     ]
 }
 
-/// Values `levels` deep of lists alone, records alone, and the two in turn: what `Display` writes
-/// and `Hash` hashes all of, which they do not of issues.
-fn written(levels: usize, bottom: i64) -> [MetaValue; 3] {
-    [
-        nested_meta(levels, bottom, |_, inner| list(inner)),
-        nested_meta(levels, bottom, |_, inner| record(inner)),
-        nested_meta(levels, bottom, |level, inner| match level % 2 {
-            0 => list(inner),
-            _ => record(inner),
-        }),
-    ]
+fn panics(build: impl FnOnce() -> MetaValue) -> bool {
+    catch_unwind(AssertUnwindSafe(build)).is_err()
 }
 
 #[test]
-fn a_deep_meta_value_is_dropped() {
-    on_a_small_stack(|| {
-        for value in metas(DEEP, 0) {
-            drop(Issues::from(Issue::new("deep").with_meta("next", value)));
-        }
-    });
+fn metadata_is_nested_at_most_256_deep() {
+    for deepest in metas(META, 0) {
+        assert_eq!(deepest.depth(), META);
+        let again = deepest.clone();
+        assert!(panics(|| list(again)));
+        let again = deepest.clone();
+        assert!(panics(|| record(again)));
+        assert!(panics(|| issues(deepest)));
+    }
+    let empty = MetaValue::Issues(Issues::new());
+    assert_eq!(empty.depth(), 1);
+    assert_eq!(MetaValue::Int(1).depth(), 0);
 }
 
+/// The stack a thread is spawned with when it says none, which a debug build needs at this depth.
+const SPAWNED: usize = 2048;
+
 #[test]
-fn a_deep_meta_value_is_cloned_compared_and_hashed_whole() {
-    on_a_small_stack(|| {
-        for (value, other) in metas(DEEP, 0).into_iter().zip(metas(DEEP, 1)) {
-            let clone = value.clone();
-            assert!(clone == value);
-            assert!(other != value);
-            let issues = Issues::from(Issue::new("deep").with_meta("next", value));
-            assert!(issues.clone() == issues);
-        }
+fn every_operation_on_the_deepest_metadata_fits_the_stack_of_a_spawned_thread() {
+    on_a_stack_of(SPAWNED, || {
         let hashes = RandomState::new();
-        for (value, other) in written(DEEP, 0).into_iter().zip(written(DEEP, 1)) {
-            assert_eq!(hashes.hash_one(value.clone()), hashes.hash_one(&value));
-            assert_ne!(hashes.hash_one(other), hashes.hash_one(&value));
+        for (value, other) in metas(META, 0).into_iter().zip(metas(META, 1)) {
+            let copy = value.clone();
+            assert!(copy == value);
+            assert!(other != value);
+            assert_eq!(hashes.hash_one(&copy), hashes.hash_one(&value));
+            assert!(!value.to_string().is_empty());
+            assert!(format!("{value:?}").len() > META);
+            assert!(format!("{value:#?}").len() > META);
+            drop((value, copy, other));
+        }
+        // An issue holds metadata one level less deep than issues do.
+        for value in metas(META - 1, 0) {
+            let held = Issues::from(Issue::new("top").with_meta("next", value));
+            let text = serde_json::to_string(&held).unwrap();
+            assert_eq!(serde_json::to_string(&held.to_json()).unwrap(), text);
         }
     });
 }
 
 #[test]
-fn a_deep_meta_value_is_written_whole() {
-    on_a_small_stack(|| {
-        let [lists, records, both] = written(DEEP, 0);
-        let text = lists.to_string();
-        assert_eq!(text, "[".repeat(DEEP) + "0" + &", true]".repeat(DEEP));
-        let text = records.to_string();
-        assert_eq!(text, "{n=1, next=".repeat(DEEP) + "0" + &"}".repeat(DEEP));
-        let text = both.to_string();
-        assert!(text.starts_with(&"{n=1, next=[".repeat(DEEP / 2)));
-        assert!(text.ends_with(&", true]}".repeat(DEEP / 2)));
-
-        let json = |value| {
-            let issues = Issues::from(Issue::new("deep").with_meta("next", value));
-            let json = serde_json::to_string(&issues).unwrap();
-            let around =
-                r#"[{"path":"","code":"deep","message":"validation failed: deep","meta":{"next":"#;
-            json.strip_prefix(around)
-                .unwrap()
-                .strip_suffix("}}]")
-                .unwrap()
-                .to_owned()
-        };
-        let [lists, records, issues, all] = metas(DEEP, 0);
-        assert_eq!(json(lists), "[".repeat(DEEP) + "0" + &",true]".repeat(DEEP));
-        let record = r#"{"n":1,"next":"#;
-        assert_eq!(json(records), record.repeat(DEEP) + "0" + &"}".repeat(DEEP));
-        assert_eq!(json(issues).matches(r#""code":"deep""#).count(), DEEP);
-        assert_eq!(json(all).matches(r#""code":"deep""#).count(), DEEP / 3);
-    });
-}
-
-#[test]
-fn issues_whose_messages_write_the_issues_below_them_are_written_whole() {
-    // Each message writes the issues its `min` holds, and so on down: a message is built as a
-    // string, each holding all below it, so these are fewer levels than the others.
-    const LEVELS: usize = DEEP / 10;
-    on_a_small_stack(|| {
-        let value = nested_meta(LEVELS, 0, |_, inner| {
-            MetaValue::Issues(
-                Issue::new(raoh::codes::TOO_SHORT)
-                    .with_meta("min", inner)
-                    .into(),
-            )
-        });
-        let text = value.to_string();
-        assert_eq!(text.matches("(root): must be at least ").count(), LEVELS);
-        assert!(text.ends_with(&("0".to_owned() + &" characters]".repeat(LEVELS))));
-    });
+fn display_writes_each_level_of_issues_once() {
+    let [_, _, _, messages, _] = metas(3, 0);
+    assert_eq!(
+        messages.to_string(),
+        "[(root): must be at least [(root): must be at least [(root): must be at least 0 \
+         characters] characters] characters]"
+    );
+    // A backslash is written as it is at every level; the escapes of a log are written once.
+    let bottom = MetaValue::Issues(Issue::new("x").with_message("a\\b").into());
+    let deep = (0..20).fold(bottom, |inner, _| written(inner));
+    assert_eq!(deep.to_string().matches('\\').count(), 1);
+    let MetaValue::Issues(top) = deep else {
+        unreachable!()
+    };
+    assert_eq!(top.to_string().matches('\\').count(), 2);
 }
 
 #[test]
 fn a_meta_value_is_written_as_json_with_its_issues() {
-    let value = metas(4, 0).into_iter().last().unwrap();
-    let issues = Issues::from(Issue::new("deep").with_meta("next", value));
+    let [.., all] = metas(4, 0);
+    let issues = Issues::from(Issue::new("deep").with_meta("next", all));
     assert_eq!(
         serde_json::to_value(&issues).unwrap(),
         serde_json::json!([{
@@ -502,22 +334,52 @@ fn a_meta_value_is_written_as_json_with_its_issues() {
     assert_eq!(serde_json::to_value(&issues).unwrap(), issues.to_json());
 }
 
+/// An integer, or a list of what this decodes: each level that fails nests the issues of the
+/// level below in a `one_of_failed`, three levels of metadata deeper.
+fn ints() -> BoxDecoder<Json, usize> {
+    one_of((i64().map(|_| 0), lazy(ints).list().map(|l| l.len()))).boxed()
+}
+
 #[test]
-fn debug_writes_32_levels_of_a_meta_value() {
-    let shown = |value: &MetaValue| (format!("{value:?}"), format!("{value:#?}"));
-    on_a_small_stack(move || {
-        for (deep, shallower) in metas(DEEP, 0).iter().zip(&metas(40, 0)) {
-            assert_eq!(shown(deep), shown(shallower));
-            assert!(shown(deep).0.contains(".."));
-        }
-        let [lists, ..] = written(2, 0);
-        assert_eq!(
-            format!("{lists:?}"),
-            "List([List([Int(0), Bool(true)]), Bool(true)])"
-        );
-        let [lists, ..] = written(32, 0);
-        assert!(!format!("{lists:?}").contains(".."));
-        let [lists, ..] = written(33, 0);
-        assert_eq!(format!("{lists:?}").matches("[..]").count(), 1);
-    });
+fn one_of_stops_the_run_rather_than_nest_metadata_past_the_limit() {
+    let input = |levels: usize| {
+        (0..levels).fold(serde_json::json!("x"), |inner, _| {
+            serde_json::json!([inner])
+        })
+    };
+    // 84 levels of one_of_failed nest metadata 253 deep inside the top issue.
+    let Err(DecodeError::Issues(found)) = ints().decode(&input(84)) else {
+        panic!("84 levels fail with issues");
+    };
+    assert_eq!(found.len(), 1);
+    let Err(DecodeError::Stopped(stop)) = ints().decode(&input(85)) else {
+        panic!("85 levels stop");
+    };
+    assert_eq!(stop.exceeded(), Limit::Metadata);
+    assert_eq!(stop.limit(), 256);
+    // The one_of whose one_of_failed would be too deep is the outermost.
+    assert_eq!(stop.path().to_string(), "");
+    assert_eq!(
+        stop.to_string(),
+        "a run would nest the metadata of an issue deeper than 256 at the root"
+    );
+}
+
+#[test]
+fn debug_writes_32_levels_and_dots_below_them() {
+    let both = |value: &dyn std::fmt::Debug| (format!("{value:?}"), format!("{value:#?}"));
+    for (deepest, shallower) in nodes(NODE).iter().zip(&nodes(40)) {
+        assert_eq!(both(deepest), both(shallower));
+        assert!(both(deepest).0.contains(".."));
+    }
+    for (deepest, shallower) in metas(META, 0).iter().zip(&metas(40, 0)) {
+        assert_eq!(both(deepest), both(shallower));
+        assert!(both(deepest).0.contains(".."));
+    }
+    let arrays = |levels| (0..levels).fold(Node::Null, |inner, _| array(vec![inner]));
+    assert!(!format!("{:?}", arrays(32)).contains(".."));
+    assert_eq!(
+        format!("{:?}", arrays(33)),
+        "Array([".repeat(32) + "Array([..])" + &"])".repeat(32)
+    );
 }
