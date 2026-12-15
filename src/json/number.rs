@@ -6,7 +6,7 @@ use super::text::{Integral, Source, read_integer};
 use super::{View, required};
 use crate::decoder::Decoder;
 use crate::error::DecodeError;
-use crate::internal::{INTERNAL, Internal};
+use crate::internal::INTERNAL;
 use crate::issue::Issue;
 use crate::meta::MetaValue;
 use crate::path::Path;
@@ -32,16 +32,13 @@ pub trait Integer: sealed::Sealed + Copy + Ord + Into<MetaValue> + Send + Sync +
     const ONE: Self;
 
     /// `value` as this type, if it holds it.
-    #[doc(hidden)]
-    fn from_integer(value: i128, _: Internal) -> Option<Self>;
+    fn from_integer(value: i128) -> Option<Self>;
 
     /// Whether `self` is a multiple of `divisor`, which is not zero.
-    #[doc(hidden)]
-    fn is_multiple_of(self, divisor: Self, _: Internal) -> bool;
+    fn is_multiple_of(self, divisor: Self) -> bool;
 
     /// Whether `self` is zero.
-    #[doc(hidden)]
-    fn is_zero(self, _: Internal) -> bool;
+    fn is_zero(self) -> bool;
 }
 
 /// An integer type that holds negative values. It cannot be implemented outside this crate.
@@ -58,15 +55,15 @@ macro_rules! integer {
             const EXPECTED: &'static str = $expected;
             const ONE: Self = 1;
 
-            fn from_integer(value: i128, _: Internal) -> Option<Self> {
+            fn from_integer(value: i128) -> Option<Self> {
                 <$t>::try_from(value).ok()
             }
 
-            fn is_multiple_of(self, divisor: Self, _: Internal) -> bool {
+            fn is_multiple_of(self, divisor: Self) -> bool {
                 self.checked_rem(divisor).is_none_or(|r| r == 0)
             }
 
-            fn is_zero(self, _: Internal) -> bool {
+            fn is_zero(self) -> bool {
                 self == 0
             }
         }
@@ -157,7 +154,7 @@ impl<T: Integer> Decoder<Json> for IntDecoder<T> {
             Source::Json => match input.view() {
                 View::Number(n) => match n.integral() {
                     Integral::Value(v) => {
-                        T::from_integer(v, INTERNAL).ok_or_else(|| numeric_range(path, T::EXPECTED))
+                        T::from_integer(v).ok_or_else(|| numeric_range(path, T::EXPECTED))
                     }
                     Integral::TooLarge => Err(numeric_range(path, T::EXPECTED)),
                     Integral::Not => Err(expected(path, T::EXPECTED).with_meta("actual", "number")),
@@ -169,7 +166,7 @@ impl<T: Integer> Decoder<Json> for IntDecoder<T> {
                 let text = string.decode_at(input, path)?;
                 match read_integer(&text) {
                     Integral::Value(v) => {
-                        T::from_integer(v, INTERNAL).ok_or_else(|| numeric_range(path, T::EXPECTED))
+                        T::from_integer(v).ok_or_else(|| numeric_range(path, T::EXPECTED))
                     }
                     Integral::TooLarge => Err(numeric_range(path, T::EXPECTED)),
                     Integral::Not => Err(expected(path, T::EXPECTED)),
@@ -261,9 +258,9 @@ impl<T: Integer> IntDecoder<T> {
     ///
     /// When `divisor` is zero.
     pub fn multiple_of(mut self, divisor: T) -> Self {
-        assert!(!divisor.is_zero(INTERNAL), "divisor must not be zero");
+        assert!(!divisor.is_zero(), "divisor must not be zero");
         self.steps.constraint(move |v| {
-            (!v.is_multiple_of(divisor, INTERNAL)).then(|| {
+            (!v.is_multiple_of(divisor)).then(|| {
                 Issue::new(codes::NOT_MULTIPLE_OF)
                     .with_meta("divisor", divisor)
                     .with_meta("actual", *v)

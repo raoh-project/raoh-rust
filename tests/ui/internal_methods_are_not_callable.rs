@@ -2,17 +2,12 @@
 // own, and a bound on the trait must not let code outside the crate call them.
 use raoh::combinator::Alternatives;
 use raoh::json::prelude::*;
-use raoh::json::{FieldSet, Integer, Variants};
+use raoh::json::{FieldSet, Variants};
 use raoh::{Chronological, Float, Path};
 
 fn floats<F: Float>(v: F) {
     let _ = v.nan();
     let _ = v.canonical_bits();
-}
-
-fn integers<T: Integer>(v: T) {
-    let _ = v.is_zero();
-    let _ = T::from_integer(1);
 }
 
 fn temporals<T: Chronological>() {
@@ -30,6 +25,13 @@ fn variants<V: Variants>(variants: &V, input: &Json) {
 
 fn alternatives<A: Alternatives<Json>>(alternatives: &A, input: &Json) {
     let _ = alternatives.first_success(input, &Path::ROOT);
+}
+
+// Nor can code outside the crate make the argument: the type cannot be named, has no public
+// constructor, and implements nothing that makes one.
+fn tokens<F: Float>(v: F) {
+    let _ = v.nan(raoh::internal::INTERNAL);
+    let _ = v.nan(Default::default());
 }
 
 fn main() {}

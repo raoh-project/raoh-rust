@@ -1,3 +1,17 @@
+error[E0603]: module `internal` is private
+  --> tests/ui/internal_methods_are_not_callable.rs:33:25
+   |
+33 |     let _ = v.nan(raoh::internal::INTERNAL);
+   |                         ^^^^^^^^  -------- constant `INTERNAL` is not publicly re-exported
+   |                         |
+   |                         private module
+   |
+note: the module `internal` is defined here
+  --> src/lib.rs
+   |
+   | mod internal;
+   | ^^^^^^^^^^^^
+
 error[E0061]: this method takes 1 argument but 0 arguments were supplied
  --> tests/ui/internal_methods_are_not_callable.rs:9:15
   |
@@ -30,42 +44,10 @@ help: provide the argument
 10 |     let _ = v.canonical_bits(/* raoh::internal::Internal */);
    |                              ++++++++++++++++++++++++++++++
 
-error[E0061]: this method takes 1 argument but 0 arguments were supplied
-  --> tests/ui/internal_methods_are_not_callable.rs:14:15
-   |
-14 |     let _ = v.is_zero();
-   |               ^^^^^^^-- argument #1 of type `raoh::internal::Internal` is missing
-   |
-note: method defined here
-  --> src/json/number.rs
-   |
-   |     fn is_zero(self, _: Internal) -> bool;
-   |        ^^^^^^^
-help: provide the argument
-   |
-14 |     let _ = v.is_zero(/* raoh::internal::Internal */);
-   |                       ++++++++++++++++++++++++++++++
-
 error[E0061]: this function takes 2 arguments but 1 argument was supplied
-  --> tests/ui/internal_methods_are_not_callable.rs:15:13
+  --> tests/ui/internal_methods_are_not_callable.rs:14:13
    |
-15 |     let _ = T::from_integer(1);
-   |             ^^^^^^^^^^^^^^^--- argument #2 of type `raoh::internal::Internal` is missing
-   |
-note: associated function defined here
-  --> src/json/number.rs
-   |
-   |     fn from_integer(value: i128, _: Internal) -> Option<Self>;
-   |        ^^^^^^^^^^^^
-help: provide the argument
-   |
-15 |     let _ = T::from_integer(1, /* raoh::internal::Internal */);
-   |                              ++++++++++++++++++++++++++++++++
-
-error[E0061]: this function takes 2 arguments but 1 argument was supplied
-  --> tests/ui/internal_methods_are_not_callable.rs:19:13
-   |
-19 |     let _ = T::read("2024-01-01");
+14 |     let _ = T::read("2024-01-01");
    |             ^^^^^^^-------------- argument #2 of type `raoh::internal::Internal` is missing
    |
 note: associated function defined here
@@ -75,13 +57,13 @@ note: associated function defined here
    |        ^^^^
 help: provide the argument
    |
-19 |     let _ = T::read("2024-01-01", /* raoh::internal::Internal */);
+14 |     let _ = T::read("2024-01-01", /* raoh::internal::Internal */);
    |                                 ++++++++++++++++++++++++++++++++
 
 error[E0061]: this method takes 3 arguments but 2 arguments were supplied
-  --> tests/ui/internal_methods_are_not_callable.rs:23:20
+  --> tests/ui/internal_methods_are_not_callable.rs:18:20
    |
-23 |     let _ = fields.decode_fields(input, &Path::ROOT);
+18 |     let _ = fields.decode_fields(input, &Path::ROOT);
    |                    ^^^^^^^^^^^^^-------------------- argument #3 of type `raoh::internal::Internal` is missing
    |
 note: method defined here
@@ -91,13 +73,13 @@ note: method defined here
    |        ^^^^^^^^^^^^^
 help: provide the argument
    |
-23 |     let _ = fields.decode_fields(input, &Path::ROOT, /* raoh::internal::Internal */);
+18 |     let _ = fields.decode_fields(input, &Path::ROOT, /* raoh::internal::Internal */);
    |                                                    ++++++++++++++++++++++++++++++++
 
 error[E0061]: this method takes 1 argument but 0 arguments were supplied
-  --> tests/ui/internal_methods_are_not_callable.rs:27:22
+  --> tests/ui/internal_methods_are_not_callable.rs:22:22
    |
-27 |     let _ = variants.tags();
+22 |     let _ = variants.tags();
    |                      ^^^^-- argument #1 of type `raoh::internal::Internal` is missing
    |
 note: method defined here
@@ -107,13 +89,13 @@ note: method defined here
    |        ^^^^
 help: provide the argument
    |
-27 |     let _ = variants.tags(/* raoh::internal::Internal */);
+22 |     let _ = variants.tags(/* raoh::internal::Internal */);
    |                           ++++++++++++++++++++++++++++++
 
 error[E0061]: this method takes 4 arguments but 3 arguments were supplied
-  --> tests/ui/internal_methods_are_not_callable.rs:28:22
+  --> tests/ui/internal_methods_are_not_callable.rs:23:22
    |
-28 |     let _ = variants.decode_variant(7, input, &Path::ROOT);
+23 |     let _ = variants.decode_variant(7, input, &Path::ROOT);
    |                      ^^^^^^^^^^^^^^----------------------- argument #4 of type `raoh::internal::Internal` is missing
    |
 note: method defined here
@@ -123,13 +105,13 @@ note: method defined here
    |        ^^^^^^^^^^^^^^
 help: provide the argument
    |
-28 |     let _ = variants.decode_variant(7, input, &Path::ROOT, /* raoh::internal::Internal */);
+23 |     let _ = variants.decode_variant(7, input, &Path::ROOT, /* raoh::internal::Internal */);
    |                                                          ++++++++++++++++++++++++++++++++
 
 error[E0061]: this method takes 3 arguments but 2 arguments were supplied
-  --> tests/ui/internal_methods_are_not_callable.rs:32:26
+  --> tests/ui/internal_methods_are_not_callable.rs:27:26
    |
-32 |     let _ = alternatives.first_success(input, &Path::ROOT);
+27 |     let _ = alternatives.first_success(input, &Path::ROOT);
    |                          ^^^^^^^^^^^^^-------------------- argument #3 of type `raoh::internal::Internal` is missing
    |
 note: method defined here
@@ -139,5 +121,11 @@ note: method defined here
    |        ^^^^^^^^^^^^^
 help: provide the argument
    |
-32 |     let _ = alternatives.first_success(input, &Path::ROOT, /* raoh::internal::Internal */);
+27 |     let _ = alternatives.first_success(input, &Path::ROOT, /* raoh::internal::Internal */);
    |                                                          ++++++++++++++++++++++++++++++++
+
+error[E0277]: the trait bound `raoh::internal::Internal: Default` is not satisfied
+  --> tests/ui/internal_methods_are_not_callable.rs:34:19
+   |
+34 |     let _ = v.nan(Default::default());
+   |                   ^^^^^^^^^^^^^^^^^^ the trait `Default` is not implemented for `raoh::internal::Internal`
