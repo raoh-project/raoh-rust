@@ -301,49 +301,66 @@ pub(crate) fn float_message<F: Float>(v: F) -> String {
 mod tests {
     use super::*;
 
-    /// `read` gives what `str::parse` gives, bit for bit, for lexemes in and out of the exact
-    /// range: digits up to 20, a point anywhere, exponents up to ±40, both signs.
+    /// `read` gives what `str::parse` gives, bit for bit, on each side of every bound of the exact
+    /// reading: 19 and 20 digits, digits up to `MANTISSA` and past it, powers of ten in the table
+    /// and one past it, a point that scales the digits as an exponent does, both signs and every
+    /// way an exponent is written.
     #[test]
     fn reading_a_lexeme_rounds_as_parse_does() {
-        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut next = |bound: u64| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state % bound
-        };
-        for _ in 0..200_000 {
-            let digits = 1 + next(20) as usize;
-            let mut text = String::new();
-            if next(2) == 0 {
-                text.push('-');
-            }
-            let mut body: String = (0..digits)
-                .map(|_| char::from(b'0' + next(10) as u8))
-                .collect();
-            if body.len() > 1 && body.starts_with('0') {
-                body.replace_range(..1, "1");
-            }
-            text.push_str(&body);
-            if next(2) == 0 {
-                text.push('.');
-                text.extend((0..1 + next(8)).map(|_| char::from(b'0' + next(10) as u8)));
-            }
-            if next(2) == 0 {
-                text.push_str(&format!("e{}", next(81) as i64 - 40));
-            }
+        fn agree(text: &str) {
             let f64_parsed: f64 = text.parse().unwrap();
             let f32_parsed: f32 = text.parse().unwrap();
             assert_eq!(
-                read::<f64>(&text).unwrap().to_bits(),
+                read::<f64>(text).unwrap().to_bits(),
                 f64_parsed.to_bits(),
                 "{text}"
             );
             assert_eq!(
-                read::<f32>(&text).unwrap().to_bits(),
+                read::<f32>(text).unwrap().to_bits(),
                 f32_parsed.to_bits(),
                 "{text}"
             );
+        }
+        let mantissas: Vec<u64> = vec![
+            0,
+            1,
+            7,
+            (1 << 24) - 1,
+            1 << 24,
+            (1 << 24) + 1,
+            (1 << 53) - 1,
+            1 << 53,
+            (1 << 53) + 1,
+            999_999_999_999_999_999,
+            9_999_999_999_999_999_999,
+        ];
+        // 20 digits, which the exact reading gives up on whatever they are.
+        let twenty = ["10000000000000000000", "12345678901234567890"];
+        let digits = mantissas
+            .iter()
+            .map(u64::to_string)
+            .chain(twenty.map(str::to_owned));
+        for body in digits {
+            for scale in [
+                -24i32, -23, -22, -21, -11, -10, -1, 0, 1, 10, 11, 21, 22, 23, 24,
+            ] {
+                for sign in ["", "-"] {
+                    for exponent in ["e", "E", "e+"] {
+                        if scale < 0 && exponent == "e+" {
+                            continue;
+                        }
+                        agree(&format!("{sign}{body}{exponent}{scale}"));
+                    }
+                    // The same scale written with a point: the digits keep their count.
+                    if scale < 0 && body.len() > scale.unsigned_abs() as usize {
+                        let (whole, fraction) =
+                            body.split_at(body.len() - scale.unsigned_abs() as usize);
+                        agree(&format!("{sign}{whole}.{fraction}"));
+                    }
+                    // A point and an exponent together.
+                    agree(&format!("{sign}{body}.5e{scale}"));
+                }
+            }
         }
         assert!(read::<f64>("-0").unwrap().is_sign_negative());
         assert!(read::<f32>("-0.0e5").unwrap().is_sign_negative());
@@ -523,8 +540,18 @@ mod tests {
 
     #[test]
     fn the_canonical_decimal_is_the_one_the_specification_defines() {
-        let mut ties = vec!["1765629.25".parse::<f32>().unwrap()];
-        ties.extend(sample(3_000).map(|x| f32::from_bits(x as u32)));
+        // The two kinds of edge the shortest decimal turns on: a tie between two shortest
+        // decimals, and a power of two, whose gap below is half the gap above; and the least and
+        // greatest values, subnormal and normal. A few hundred others stand for the rest.
+        let mut ties = vec![
+            "1765629.25".parse::<f32>().unwrap(),
+            f32::from_bits(1),
+            f32::from_bits(0x007F_FFFF),
+            f32::MIN_POSITIVE,
+            f32::MAX,
+        ];
+        ties.extend((-149..128).step_by(7).map(|e| 2f32.powi(e)));
+        ties.extend(sample(300).map(|x| f32::from_bits(x as u32)));
         for v in ties
             .into_iter()
             .filter(|v| v.is_finite() && *v != 0.0)
@@ -535,9 +562,12 @@ mod tests {
         let mut doubles = vec![
             "-1749220892028010.25".parse::<f64>().unwrap(),
             5e-324,
+            f64::from_bits(0x000F_FFFF_FFFF_FFFF),
+            f64::MIN_POSITIVE,
             f64::MAX,
         ];
-        doubles.extend(sample(3_000).map(f64::from_bits));
+        doubles.extend((-1074..1024).step_by(31).map(|e| 2f64.powi(e)));
+        doubles.extend(sample(300).map(f64::from_bits));
         for v in doubles
             .into_iter()
             .filter(|v| v.is_finite() && *v != 0.0)
