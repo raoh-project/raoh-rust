@@ -131,14 +131,25 @@ fn read_json(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// A form of the catalogue: a constructor, field kind, encoder or property kind, or an operation
+/// on one of its receivers.
+struct Form<'a> {
+    /// Its feature ID, as `decoder-language.md` writes it.
+    feature: String,
+    /// The receiver as the catalogue writes it, type arguments and all, such as `list<E>`; none
+    /// for a form that is not an operation.
+    receiver: Option<String>,
+    entry: &'a Value,
+}
+
 /// Every form of the catalogue with its feature ID: each constructor, field kind, encoder and
-/// property kind, and each operation once for each kind of receiver it has.
+/// property kind, and each operation once for each receiver it has.
 ///
 /// A feature ID names one form, so two forms that have the same one are an error: the ID of an
 /// operation keeps only the kind of its receiver, so `list<E>` and `list<string>` would both be
 /// `operation.list.<name>`, and every set of features or conditions built from them would take
 /// the two for one without a word.
-fn forms(operations: &Value) -> Result<Vec<(String, &Value)>, String> {
+fn forms(operations: &Value) -> Result<Vec<Form<'_>>, String> {
     let mut out = Vec::new();
     for (section, prefix) in [
         ("constructors", "decoder"),
@@ -148,7 +159,11 @@ fn forms(operations: &Value) -> Result<Vec<(String, &Value)>, String> {
     ] {
         if let Some(entries) = operations[section].as_object() {
             for (name, entry) in entries {
-                out.push((format!("{prefix}.{name}"), entry));
+                out.push(Form {
+                    feature: format!("{prefix}.{name}"),
+                    receiver: None,
+                    entry,
+                });
             }
         }
     }
@@ -160,11 +175,15 @@ fn forms(operations: &Value) -> Result<Vec<(String, &Value)>, String> {
                 "*" => "any",
                 kind => kind,
             };
-            out.push((format!("operation.{kind}.{name}"), o));
+            out.push(Form {
+                feature: format!("operation.{kind}.{name}"),
+                receiver: Some(receiver.to_owned()),
+                entry: o,
+            });
         }
     }
     let mut seen = BTreeSet::new();
-    for (feature, _) in &out {
+    for Form { feature, .. } in &out {
         if !seen.insert(feature.as_str()) {
             return Err(format!(
                 "two forms of the catalogue have the feature ID {feature}"
@@ -178,7 +197,7 @@ fn forms(operations: &Value) -> Result<Vec<(String, &Value)>, String> {
 /// encoders, properties and fixtures, with the `.message` facet of each form that takes one.
 fn catalogue_features(operations: &Value, fixtures: &Value) -> Result<BTreeSet<String>, String> {
     let mut out = BTreeSet::new();
-    for (feature, entry) in forms(operations)? {
+    for Form { feature, entry, .. } in forms(operations)? {
         // Only constructors and operations have a message facet.
         let facets = feature.starts_with("decoder.") || feature.starts_with("operation.");
         let takes_message = entry["args"]

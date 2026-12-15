@@ -10,7 +10,7 @@
 //! A probe builds and never decodes: a check that waited for the input would let the probe's
 //! build pass.
 
-use crate::forms;
+use crate::{Form, forms};
 use raoh::encode;
 use raoh::json::{
     JsonDecoderExt, decimal, enum_of, f32, f64, field, flat, i32, i64, object, string,
@@ -21,20 +21,38 @@ use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-/// One condition on the arguments of a form on one kind of receiver, as the catalogue names it:
-/// the feature, such as `operation.int32.range`, the check, such as `ordered`, and the arguments
-/// it is on.
+/// One condition on the arguments of a form on one receiver, as the catalogue names it: the
+/// feature, such as `operation.int32.range`, the receiver as the catalogue writes it, such as
+/// `list<E>`, which the feature ID keeps only the kind of, the check, such as `ordered`, and the
+/// arguments it is on. A receiver that the catalogue changes, `list<E>` to `list<string>` say,
+/// changes the contract, though not the feature ID.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Contract {
     pub feature: String,
+    pub receiver: Option<String>,
     pub check: String,
     pub args: Vec<String>,
+}
+
+impl std::fmt::Display for Contract {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.feature)?;
+        if let Some(receiver) = &self.receiver {
+            write!(f, " on {receiver}")?;
+        }
+        write!(f, " requires {} of {}", self.check, self.args.join(", "))
+    }
 }
 
 /// Every condition the catalogue puts on the arguments of a form.
 pub fn in_catalog(operations: &Value) -> Result<BTreeSet<Contract>, String> {
     let mut out = BTreeSet::new();
-    for (feature, entry) in forms(operations)? {
+    for Form {
+        feature,
+        receiver,
+        entry,
+    } in forms(operations)?
+    {
         for requirement in entry["requires"].as_array().into_iter().flatten() {
             let check = requirement["check"]
                 .as_str()
@@ -48,6 +66,7 @@ pub fn in_catalog(operations: &Value) -> Result<BTreeSet<Contract>, String> {
                 .ok_or_else(|| format!("{feature}: requires {check} names a non-string"))?;
             out.insert(Contract {
                 feature: feature.clone(),
+                receiver: receiver.clone(),
                 check: check.to_owned(),
                 args,
             });
@@ -59,6 +78,8 @@ pub fn in_catalog(operations: &Value) -> Result<BTreeSet<Contract>, String> {
 /// A condition of the catalogue and how raoh is held to it.
 pub struct Probe {
     pub feature: &'static str,
+    /// The receiver as the catalogue writes it, for an operation.
+    pub receiver: Option<&'static str>,
     pub check: &'static str,
     pub args: &'static [&'static str],
     /// What the panic of `breaks` says.
@@ -73,6 +94,7 @@ impl Probe {
     fn contract(&self) -> Contract {
         Contract {
             feature: self.feature.to_owned(),
+            receiver: self.receiver.map(str::to_owned),
             check: self.check.to_owned(),
             args: self.args.iter().map(|&a| a.to_owned()).collect(),
         }
@@ -80,7 +102,7 @@ impl Probe {
 
     /// What is wrong with how raoh builds this form, if anything.
     fn run(&self) -> Option<String> {
-        let name = format!("{} requires {}", self.feature, self.check);
+        let name = self.contract();
         match catch_unwind(AssertUnwindSafe(self.breaks)) {
             Ok(()) => return Some(format!("{name}: an argument that breaks it was built")),
             Err(payload) => {
@@ -116,27 +138,14 @@ fn verify_with(operations: &Value, probes: &[Probe]) -> Result<(), String> {
     let mut wrong = Vec::new();
     for probe in probes {
         if !probed.insert(probe.contract()) {
-            wrong.push(format!(
-                "{} requires {}: probed twice",
-                probe.feature, probe.check
-            ));
+            wrong.push(format!("{}: probed twice", probe.contract()));
         }
     }
     for c in wanted.difference(&probed) {
-        wrong.push(format!(
-            "{} requires {} on {}: no probe",
-            c.feature,
-            c.check,
-            c.args.join(", ")
-        ));
+        wrong.push(format!("{c}: no probe"));
     }
     for c in probed.difference(&wanted) {
-        wrong.push(format!(
-            "{} requires {} on {}: not in the catalogue",
-            c.feature,
-            c.check,
-            c.args.join(", ")
-        ));
+        wrong.push(format!("{c}: not in the catalogue"));
     }
     wrong.extend(probes.iter().filter_map(Probe::run));
     if wrong.is_empty() {
@@ -185,6 +194,7 @@ const NONZERO: &str = "divisor must not be zero";
 pub const PROBES: &[Probe] = &[
     Probe {
         feature: "operation.int32.range",
+        receiver: Some("int32"),
         check: "ordered",
         args: &["min", "max"],
         says: ORDERED,
@@ -193,6 +203,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.int64.range",
+        receiver: Some("int64"),
         check: "ordered",
         args: &["min", "max"],
         says: ORDERED,
@@ -201,6 +212,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.float32.range",
+        receiver: Some("float32"),
         check: "ordered",
         args: &["min", "max"],
         says: ORDERED,
@@ -209,6 +221,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.float64.range",
+        receiver: Some("float64"),
         check: "ordered",
         args: &["min", "max"],
         says: ORDERED,
@@ -217,6 +230,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.decimal.range",
+        receiver: Some("decimal"),
         check: "ordered",
         args: &["min", "max"],
         says: ORDERED,
@@ -225,6 +239,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.instant.between",
+        receiver: Some("instant"),
         check: "ordered",
         args: &["from", "to"],
         says: ORDERED,
@@ -243,6 +258,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.date.between",
+        receiver: Some("date"),
         check: "ordered",
         args: &["from", "to"],
         says: ORDERED,
@@ -263,6 +279,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.time.between",
+        receiver: Some("time"),
         check: "ordered",
         args: &["from", "to"],
         says: ORDERED,
@@ -271,6 +288,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.datetime.between",
+        receiver: Some("datetime"),
         check: "ordered",
         args: &["from", "to"],
         says: ORDERED,
@@ -289,6 +307,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.offset_datetime.between",
+        receiver: Some("offset_datetime"),
         check: "ordered",
         args: &["from", "to"],
         says: ORDERED,
@@ -308,6 +327,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.int32.oneOf",
+        receiver: Some("int32"),
         check: "distinct",
         args: &["allowed"],
         says: DISTINCT,
@@ -316,6 +336,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.int64.oneOf",
+        receiver: Some("int64"),
         check: "distinct",
         args: &["allowed"],
         says: DISTINCT,
@@ -324,6 +345,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.float32.oneOf",
+        receiver: Some("float32"),
         check: "distinct",
         args: &["allowed"],
         says: DISTINCT,
@@ -332,6 +354,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.float64.oneOf",
+        receiver: Some("float64"),
         check: "distinct",
         args: &["allowed"],
         says: DISTINCT,
@@ -340,6 +363,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.string.oneOf",
+        receiver: Some("string"),
         check: "distinct",
         args: &["allowed"],
         says: DISTINCT,
@@ -348,6 +372,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.int32.multipleOf",
+        receiver: Some("int32"),
         check: "nonzero",
         args: &["divisor"],
         says: NONZERO,
@@ -356,6 +381,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.int64.multipleOf",
+        receiver: Some("int64"),
         check: "nonzero",
         args: &["divisor"],
         says: NONZERO,
@@ -364,6 +390,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.decimal.multipleOf",
+        receiver: Some("decimal"),
         check: "nonzero",
         args: &["divisor"],
         says: NONZERO,
@@ -372,6 +399,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.list.containsAll",
+        receiver: Some("list<E>"),
         check: "nonempty",
         args: &["elements"],
         says: "requires nonempty elements",
@@ -380,6 +408,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "operation.string.pattern",
+        receiver: Some("string"),
         check: "pattern",
         args: &["regex"],
         says: "is not a pattern",
@@ -388,6 +417,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "decoder.enum",
+        receiver: None,
         check: "distinct_ascii_fold",
         args: &["symbols"],
         says: "under ASCII case folding appear twice",
@@ -396,6 +426,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "decoder.strictObject",
+        receiver: None,
         check: "named_fields",
         args: &["fields"],
         says: "cannot have a flat field",
@@ -404,6 +435,7 @@ pub const PROBES: &[Probe] = &[
     },
     Probe {
         feature: "encoder.object",
+        receiver: None,
         check: "distinct_members",
         args: &["properties"],
         says: "two properties write the member",
@@ -433,20 +465,20 @@ mod tests {
     /// A catalogue whose only conditions are `contracts`: one form for each feature, each
     /// operation on one receiver.
     fn catalogue(contracts: &BTreeSet<Contract>) -> Value {
-        let mut forms: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        let mut forms: BTreeMap<(&str, Option<&str>), Vec<Value>> = BTreeMap::new();
         for c in contracts {
             forms
-                .entry(c.feature.as_str())
+                .entry((c.feature.as_str(), c.receiver.as_deref()))
                 .or_default()
                 .push(json!({ "check": c.check, "args": c.args }));
         }
         let mut sections = Map::new();
         let mut operations = Vec::new();
-        for (feature, requires) in forms {
+        for ((feature, receiver), requires) in forms {
             let parts: Vec<&str> = feature.splitn(3, '.').collect();
             match parts[..] {
-                ["operation", kind, name] => {
-                    let receiver = if kind == "list" { "list<E>" } else { kind };
+                ["operation", _, name] => {
+                    let receiver = receiver.expect("an operation has a receiver");
                     operations.push(json!({
                         "name": name, "receivers": [receiver], "requires": requires
                     }));
@@ -536,23 +568,29 @@ mod tests {
     fn a_condition_the_catalogue_adds_has_no_probe() {
         let mut wanted = probed();
         // A condition on a receiver the probes do not cover yet, and one that is new.
-        wanted.insert(Contract {
-            feature: "operation.decimal.oneOf".into(),
-            check: "distinct".into(),
-            args: vec!["allowed".into()],
-        });
-        wanted.insert(Contract {
-            feature: "operation.string.minLength".into(),
-            check: "nonnegative".into(),
-            args: vec!["min".into()],
-        });
+        wanted.insert(contract(
+            "operation.decimal.oneOf",
+            "decimal",
+            "distinct",
+            &["allowed"],
+        ));
+        wanted.insert(contract(
+            "operation.string.minLength",
+            "string",
+            "nonnegative",
+            &["min"],
+        ));
         let error = verify(&catalogue(&wanted)).unwrap_err();
         assert!(
-            error.contains("operation.decimal.oneOf requires distinct on allowed: no probe"),
+            error.contains(
+                "operation.decimal.oneOf on decimal requires distinct of allowed: no probe"
+            ),
             "{error}"
         );
         assert!(
-            error.contains("operation.string.minLength requires nonnegative on min: no probe"),
+            error.contains(
+                "operation.string.minLength on string requires nonnegative of min: no probe"
+            ),
             "{error}"
         );
     }
@@ -560,16 +598,12 @@ mod tests {
     #[test]
     fn a_condition_the_catalogue_drops_or_changes_is_not_in_it() {
         let mut wanted = probed();
-        let range = Contract {
-            feature: "operation.int32.range".into(),
-            check: "ordered".into(),
-            args: vec!["min".into(), "max".into()],
-        };
+        let range = contract("operation.int32.range", "int32", "ordered", &["min", "max"]);
         assert!(wanted.remove(&range));
         let error = verify(&catalogue(&wanted)).unwrap_err();
         assert!(
             error.contains(
-                "operation.int32.range requires ordered on min, max: not in the catalogue"
+                "operation.int32.range on int32 requires ordered of min, max: not in the catalogue"
             ),
             "{error}"
         );
@@ -579,16 +613,52 @@ mod tests {
             ..range
         });
         let error = verify(&catalogue(&wanted)).unwrap_err();
-        assert!(error.contains("on max, min: no probe"), "{error}");
+        assert!(error.contains("of max, min: no probe"), "{error}");
         assert!(
-            error.contains("on min, max: not in the catalogue"),
+            error.contains("of min, max: not in the catalogue"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_receiver_the_catalogue_replaces_is_a_contract_changed() {
+        // The feature ID stays operation.list.containsAll; the receiver does not.
+        let mut wanted = probed();
+        let elements = contract(
+            "operation.list.containsAll",
+            "list<E>",
+            "nonempty",
+            &["elements"],
+        );
+        assert!(wanted.remove(&elements));
+        wanted.insert(Contract {
+            receiver: Some("list<string>".into()),
+            ..elements
+        });
+        let error = verify(&catalogue(&wanted)).unwrap_err();
+        assert!(
+            error.contains("on list<string> requires nonempty of elements: no probe"),
+            "{error}"
+        );
+        assert!(
+            error.contains("on list<E> requires nonempty of elements: not in the catalogue"),
+            "{error}"
+        );
+    }
+
+    fn contract(feature: &str, receiver: &str, check: &str, args: &[&str]) -> Contract {
+        Contract {
+            feature: feature.into(),
+            receiver: Some(receiver.into()),
+            check: check.into(),
+            args: args.iter().map(|&a| a.into()).collect(),
+        }
     }
 
     fn probe(breaks: fn(), meets: fn()) -> Probe {
         Probe {
             feature: "operation.int32.range",
+            receiver: Some("int32"),
             check: "ordered",
             args: &["min", "max"],
             says: ORDERED,
