@@ -11,7 +11,6 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::ops::Deref;
 
 /// A value of an issue's metadata, typed as the value model of the Raoh Specification types it.
 ///
@@ -21,12 +20,7 @@ use std::ops::Deref;
 /// `1.50` are different decimals.
 ///
 /// [`Display`](fmt::Display) writes the message form a message template fills a placeholder with.
-///
-/// Lists, records and issues are nested at most 256 deep, so dropping, cloning, comparing,
-/// hashing and writing a value take a bounded amount of stack, whatever the value. Building a
-/// [`MetaList`] or [`MetaRecord`] deeper, or giving an issue metadata as deep, panics; a
-/// `one_of` whose `one_of_failed` would hold metadata nested deeper stops the run instead.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum MetaValue {
     /// A boolean.
@@ -58,28 +52,14 @@ pub enum MetaValue {
     /// An instant.
     Instant(Instant),
     /// A list of values.
-    List(MetaList),
+    List(Vec<MetaValue>),
     /// Named values, such as each candidate `one_of_failed` lists.
-    Record(MetaRecord),
+    Record(BTreeMap<String, MetaValue>),
     /// The issues of a failed decode, such as a candidate's.
     Issues(Issues),
 }
 
-/// How deeply lists, records and issues nest in metadata.
-pub(crate) const META_DEPTH: usize = 256;
-
 impl MetaValue {
-    /// How many lists, records and issues are nested in one another here: 0 for a scalar, 1 for
-    /// a list or record of scalars or issues with no nested metadata, and at most 256.
-    pub fn depth(&self) -> usize {
-        match self {
-            MetaValue::List(items) => items.depth as usize,
-            MetaValue::Record(fields) => fields.depth as usize,
-            MetaValue::Issues(issues) => issues.depth(),
-            _ => 0,
-        }
-    }
-
     /// The text, if this is [`String`](Self::String).
     pub fn as_str(&self) -> Option<&str> {
         match self {
@@ -99,7 +79,7 @@ impl MetaValue {
     /// The elements, if this is a [`List`](Self::List).
     pub fn as_list(&self) -> Option<&[MetaValue]> {
         match self {
-            MetaValue::List(items) => Some(&items[..]),
+            MetaValue::List(items) => Some(items),
             _ => None,
         }
     }
@@ -142,7 +122,7 @@ impl<R: MessageResolver + ?Sized> Serialize for JsonOf<'_, MetaValue, R> {
             MetaValue::List(items) => {
                 serializer.collect_seq(items.iter().map(|v| JsonOf(v, resolver)))
             }
-            MetaValue::Record(fields) => JsonOf(&**fields, resolver).serialize(serializer),
+            MetaValue::Record(fields) => JsonOf(fields, resolver).serialize(serializer),
             MetaValue::Issues(issues) => JsonOf(issues, resolver).serialize(serializer),
             other => serializer.collect_str(other),
         }
@@ -250,151 +230,55 @@ impl PartialEq for MetaValue {
 
 impl Eq for MetaValue {}
 
-/// The depth of a list or record holding `values`; panics past [`META_DEPTH`].
-fn depth_over<'a>(values: impl Iterator<Item = &'a MetaValue>) -> u16 {
-    let depth = 1 + values.map(MetaValue::depth).max().unwrap_or(0);
-    assert!(
-        depth <= META_DEPTH,
-        "lists, records and issues are nested at most {META_DEPTH} deep in metadata"
-    );
-    depth as u16
-}
-
-/// The values of a [`MetaValue::List`], in order.
-///
-/// # Panics
-///
-/// Building one panics if a value in it is nested 256 deep.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct MetaList {
-    items: Vec<MetaValue>,
-    depth: u16,
-}
-
-impl MetaList {
-    /// The values, owned.
-    pub fn into_vec(self) -> Vec<MetaValue> {
-        self.items
+/// Written as a derived `Debug` writes it, for 32 levels of lists, records and issues, and `[..]`
+/// or `{..}` below them: pretty `Debug` takes time growing with the cube of the depth.
+impl fmt::Debug for MetaValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn tuple(f: &mut fmt::Formatter<'_>, name: &str, value: &dyn fmt::Debug) -> fmt::Result {
+            f.debug_tuple(name).field(value).finish()
+        }
+        match self {
+            MetaValue::Bool(v) => tuple(f, "Bool", v),
+            MetaValue::Int(v) => tuple(f, "Int", v),
+            MetaValue::UInt(v) => tuple(f, "UInt", v),
+            MetaValue::Float32(v) => tuple(f, "Float32", v),
+            MetaValue::Float64(v) => tuple(f, "Float64", v),
+            MetaValue::Decimal(v) => tuple(f, "Decimal", v),
+            MetaValue::String(v) => tuple(f, "String", v),
+            MetaValue::Uuid(v) => tuple(f, "Uuid", v),
+            MetaValue::Uri(v) => tuple(f, "Uri", v),
+            MetaValue::Date(v) => tuple(f, "Date", v),
+            MetaValue::Time(v) => tuple(f, "Time", v),
+            MetaValue::DateTime(v) => tuple(f, "DateTime", v),
+            MetaValue::OffsetDateTime(v) => tuple(f, "OffsetDateTime", v),
+            MetaValue::Instant(v) => tuple(f, "Instant", v),
+            MetaValue::List(items) => tuple(f, "List", &Levels(items)),
+            MetaValue::Record(fields) => tuple(f, "Record", &Levels(fields)),
+            MetaValue::Issues(issues) => tuple(f, "Issues", issues),
+        }
     }
 }
 
-impl From<Vec<MetaValue>> for MetaList {
-    fn from(items: Vec<MetaValue>) -> Self {
-        let depth = depth_over(items.iter());
-        Self { items, depth }
-    }
-}
+/// A list or record of metadata, written by [`shown`].
+struct Levels<'a, T>(&'a T);
 
-impl FromIterator<MetaValue> for MetaList {
-    fn from_iter<I: IntoIterator<Item = MetaValue>>(items: I) -> Self {
-        items.into_iter().collect::<Vec<_>>().into()
-    }
-}
-
-impl Deref for MetaList {
-    type Target = [MetaValue];
-
-    fn deref(&self) -> &[MetaValue] {
-        &self.items
-    }
-}
-
-impl IntoIterator for MetaList {
-    type Item = MetaValue;
-    type IntoIter = std::vec::IntoIter<MetaValue>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.items.into_iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a MetaList {
-    type Item = &'a MetaValue;
-    type IntoIter = std::slice::Iter<'a, MetaValue>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.items.iter()
-    }
-}
-
-/// Written as the `Debug` of a `Vec` writes it, for 32 levels of lists, records and issues, and
-/// `[..]` below them.
-impl fmt::Debug for MetaList {
+impl fmt::Debug for Levels<'_, Vec<MetaValue>> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         shown(
             f,
-            !self.items.is_empty(),
-            |f| self.items.fmt(f),
+            !self.0.is_empty(),
+            |f| self.0.fmt(f),
             |f| f.debug_list().finish_non_exhaustive(),
         )
     }
 }
 
-/// The named values of a [`MetaValue::Record`], in the order of their names.
-///
-/// # Panics
-///
-/// Building one panics if a value in it is nested 256 deep.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct MetaRecord {
-    fields: BTreeMap<String, MetaValue>,
-    depth: u16,
-}
-
-impl MetaRecord {
-    /// The named values, owned.
-    pub fn into_map(self) -> BTreeMap<String, MetaValue> {
-        self.fields
-    }
-}
-
-impl From<BTreeMap<String, MetaValue>> for MetaRecord {
-    fn from(fields: BTreeMap<String, MetaValue>) -> Self {
-        let depth = depth_over(fields.values());
-        Self { fields, depth }
-    }
-}
-
-impl FromIterator<(String, MetaValue)> for MetaRecord {
-    fn from_iter<I: IntoIterator<Item = (String, MetaValue)>>(fields: I) -> Self {
-        fields.into_iter().collect::<BTreeMap<_, _>>().into()
-    }
-}
-
-impl Deref for MetaRecord {
-    type Target = BTreeMap<String, MetaValue>;
-
-    fn deref(&self) -> &BTreeMap<String, MetaValue> {
-        &self.fields
-    }
-}
-
-impl IntoIterator for MetaRecord {
-    type Item = (String, MetaValue);
-    type IntoIter = std::collections::btree_map::IntoIter<String, MetaValue>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.fields.into_iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a MetaRecord {
-    type Item = (&'a String, &'a MetaValue);
-    type IntoIter = std::collections::btree_map::Iter<'a, String, MetaValue>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.fields.iter()
-    }
-}
-
-/// Written as the `Debug` of a `BTreeMap` writes it, for 32 levels of lists, records and
-/// issues, and `{..}` below them.
-impl fmt::Debug for MetaRecord {
+impl fmt::Debug for Levels<'_, BTreeMap<String, MetaValue>> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         shown(
             f,
-            !self.fields.is_empty(),
-            |f| self.fields.fmt(f),
+            !self.0.is_empty(),
+            |f| self.0.fmt(f),
             |f| f.debug_map().finish_non_exhaustive(),
         )
     }

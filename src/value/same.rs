@@ -518,8 +518,8 @@ mod tests {
             MetaValue::Float32(f32::NAN),
             MetaValue::Decimal(decimals[0].clone()),
             MetaValue::Decimal(decimals[1].clone()),
-            MetaValue::List(vec![MetaValue::Float64(f64::NAN)].into()),
-            MetaValue::List(vec![MetaValue::Float64(nan_payload)].into()),
+            MetaValue::List(vec![MetaValue::Float64(f64::NAN)]),
+            MetaValue::List(vec![MetaValue::Float64(nan_payload)]),
         ]);
     }
 

@@ -1,20 +1,19 @@
-//! A `Node` nests arrays and objects at most 128 deep, as deeply as `from_str` reads them, and a
-//! `MetaValue` nests lists, records and issues at most 256 deep. Building a deeper one fails, so
-//! that every operation on one fits a bounded stack, on every target: these tests run each on the
-//! deepest values, on a thread with a small stack, and the derived implementations go down them
-//! with a call for each level.
+//! A `Node` nests arrays and objects at most 128 deep, as deeply as `from_str` reads them, and
+//! building a deeper one fails, so every operation on a node fits a small stack: these tests run
+//! each on the deepest nodes, on a thread with a small stack.
+//!
+//! Metadata has no such bound: how deep it nests never changes what a decoder gives.
 
 use raoh::json::prelude::*;
 use raoh::json::{BuildError, JsonArray, JsonObject, Node};
-use raoh::{BoxDecoder, DecodeError, Issue, Issues, Limit, MetaValue, lazy};
+use raoh::{BoxDecoder, DecodeError, Issue, Issues, MetaValue, Same, lazy};
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// How deeply a node nests.
 const NODE: usize = 128;
 
-/// How deeply metadata nests.
+/// How deeply the metadata of these tests nests.
 const META: usize = 256;
 
 fn on_a_stack_of(kib: usize, test: impl FnOnce() + Send + 'static) {
@@ -210,12 +209,12 @@ mod with_elements_in_scope {
 }
 
 fn list(inner: MetaValue) -> MetaValue {
-    MetaValue::List(vec![inner, MetaValue::Bool(true)].into())
+    MetaValue::List(vec![inner, MetaValue::Bool(true)])
 }
 
 fn record(inner: MetaValue) -> MetaValue {
     let fields = [("next".to_owned(), inner), ("n".to_owned(), 1.into())];
-    MetaValue::Record(BTreeMap::from(fields).into())
+    MetaValue::Record(BTreeMap::from(fields))
 }
 
 fn issues(inner: MetaValue) -> MetaValue {
@@ -250,30 +249,11 @@ fn metas(levels: usize, bottom: i64) -> [MetaValue; 5] {
     ]
 }
 
-fn panics(build: impl FnOnce() -> MetaValue) -> bool {
-    catch_unwind(AssertUnwindSafe(build)).is_err()
-}
-
-#[test]
-fn metadata_is_nested_at_most_256_deep() {
-    for deepest in metas(META, 0) {
-        assert_eq!(deepest.depth(), META);
-        let again = deepest.clone();
-        assert!(panics(|| list(again)));
-        let again = deepest.clone();
-        assert!(panics(|| record(again)));
-        assert!(panics(|| issues(deepest)));
-    }
-    let empty = MetaValue::Issues(Issues::new());
-    assert_eq!(empty.depth(), 1);
-    assert_eq!(MetaValue::Int(1).depth(), 0);
-}
-
-/// The stack a thread is spawned with when it says none, which a debug build needs at this depth.
+/// The stack a thread is spawned with when it says none.
 const SPAWNED: usize = 2048;
 
 #[test]
-fn every_operation_on_the_deepest_metadata_fits_the_stack_of_a_spawned_thread() {
+fn deep_metadata_is_cloned_compared_hashed_and_written_alike() {
     on_a_stack_of(SPAWNED, || {
         let hashes = RandomState::new();
         for (value, other) in metas(META, 0).into_iter().zip(metas(META, 1)) {
@@ -286,8 +266,7 @@ fn every_operation_on_the_deepest_metadata_fits_the_stack_of_a_spawned_thread() 
             assert!(format!("{value:#?}").len() > META);
             drop((value, copy, other));
         }
-        // An issue holds metadata one level less deep than issues do.
-        for value in metas(META - 1, 0) {
+        for value in metas(META, 0) {
             let held = Issues::from(Issue::new("top").with_meta("next", value));
             let text = serde_json::to_string(&held).unwrap();
             assert_eq!(serde_json::to_string(&held.to_json()).unwrap(), text);
@@ -340,30 +319,101 @@ fn ints() -> BoxDecoder<Json, usize> {
     one_of((i64().map(|_| 0), lazy(ints).list().map(|l| l.len()))).boxed()
 }
 
+fn arrays_around(levels: usize, bottom: serde_json::Value) -> serde_json::Value {
+    (0..levels).fold(bottom, |inner, _| serde_json::json!([inner]))
+}
+
 #[test]
-fn one_of_stops_the_run_rather_than_nest_metadata_past_the_limit() {
-    let input = |levels: usize| {
-        (0..levels).fold(serde_json::json!("x"), |inner, _| {
-            serde_json::json!([inner])
-        })
+fn one_of_fails_with_issues_however_deep_its_candidates_nest() {
+    // 85 arrays and the string in them fail 86 one_of inside one another: the outermost holds
+    // candidates 3 * 86 = 258 deep.
+    let Err(DecodeError::Issues(found)) = ints().decode(&arrays_around(85, "x".into())) else {
+        panic!("a string at the bottom fails with issues");
     };
-    // 84 arrays and the string in them fail 85 one_of inside one another: the outermost holds
-    // candidates 3 * 85 = 255 deep. One array more would hold them 258 deep.
-    let Err(DecodeError::Issues(found)) = ints().decode(&input(84)) else {
-        panic!("84 levels fail with issues");
-    };
-    assert_eq!(found.len(), 1);
-    let Err(DecodeError::Stopped(stop)) = ints().decode(&input(85)) else {
-        panic!("85 levels stop");
-    };
-    assert_eq!(stop.exceeded(), Limit::Metadata);
-    assert_eq!(stop.limit(), 256);
-    // The one_of whose one_of_failed would be too deep is the outermost.
-    assert_eq!(stop.path().to_string(), "");
     assert_eq!(
-        stop.to_string(),
-        "a run would nest the metadata of an issue deeper than 256 at the root"
+        found.iter().next().unwrap().code(),
+        raoh::codes::ONE_OF_FAILED
     );
+    let Some(MetaValue::List(candidates)) = found.iter().next().unwrap().meta().get("candidates")
+    else {
+        panic!("one_of_failed lists its candidates");
+    };
+    assert_eq!(candidates.len(), 2);
+}
+
+#[test]
+fn deep_issues_of_a_candidate_neither_stop_nor_change_the_run() {
+    let deep = arrays_around(85, "x".into());
+    // The candidate after the one that fails deep is tried, and gives the value.
+    let ints_or_texts = one_of((ints().map(|_| "int"), texts().map(|_| "text")));
+    assert_eq!(ints_or_texts.decode(&deep).unwrap(), "text");
+    // recover and recover_with take the deep issues as any others.
+    assert_eq!(ints().recover(7).decode(&deep).unwrap(), 7);
+    assert_eq!(
+        ints()
+            .recover_with(|issues| issues.len())
+            .decode(&deep)
+            .unwrap(),
+        1
+    );
+}
+
+/// A string, or a list of what this decodes.
+fn texts() -> BoxDecoder<Json, usize> {
+    one_of((string().map(|_| 0), lazy(texts).list().map(|l| l.len()))).boxed()
+}
+
+/// Values that nest themselves, with sameness, as metadata as deep as they are.
+#[derive(Clone)]
+struct Tree(Vec<Tree>);
+
+impl Tree {
+    fn deep(levels: usize) -> Self {
+        (0..levels).fold(Tree(Vec::new()), |inner, _| Tree(vec![inner]))
+    }
+}
+
+impl Same for Tree {
+    fn same(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|(a, b)| a.same(b))
+    }
+
+    fn same_hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_usize(self.0.len());
+        self.0.iter().for_each(|tree| tree.same_hash(state));
+    }
+}
+
+impl From<Tree> for MetaValue {
+    fn from(tree: Tree) -> Self {
+        MetaValue::List(tree.0.into_iter().map(Into::into).collect())
+    }
+}
+
+#[test]
+fn list_checks_report_deep_elements_as_any_others() {
+    for levels in [META - 1, META, META + 1] {
+        let tree = Tree::deep(levels);
+        let trees = {
+            let tree = tree.clone();
+            i64().map(move |_| tree.clone()).list()
+        };
+        let codes = |found: Result<Vec<Tree>, DecodeError>| match found {
+            Err(DecodeError::Issues(issues)) => {
+                issues.iter().map(|i| i.code().to_owned()).collect()
+            }
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            codes(trees.clone().unique().decode(&serde_json::json!([1, 1]))),
+            ["duplicate_element"]
+        );
+        let none = serde_json::json!([]);
+        let expected = trees.clone().contains(tree.clone()).decode(&none);
+        assert_eq!(codes(expected), ["missing_element"]);
+        let missing = trees.contains_all([tree.clone(), tree]).decode(&none);
+        assert_eq!(codes(missing), ["missing_elements"]);
+    }
 }
 
 #[test]

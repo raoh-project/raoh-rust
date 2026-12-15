@@ -72,10 +72,10 @@ mod vocabulary;
 
 pub use combinator::{lazy, one_of};
 pub use decoder::{BoxDecoder, Decoder, FnDecoder, Nullish, decoder_fn};
-pub use error::{DecodeError, Limit, Stopped};
+pub use error::{DecodeError, Stopped};
 pub use issue::{Issue, Issues};
 pub use message::{MessageResolver, Messages, PropertiesError};
-pub use meta::{MetaList, MetaRecord, MetaValue};
+pub use meta::MetaValue;
 pub use path::{Path, Pointer, Segment};
 pub use presence::Presence;
 pub use value::decimal::{Decimal, ParseDecimalError};

@@ -95,10 +95,8 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
-/// A run that stopped because it would have gone past one of the limits of a run: deeper into
-/// [`lazy`](crate::lazy) decoders than a run goes, where the `lazy` it did not enter is, or
-/// nesting the metadata of a `one_of_failed` deeper than metadata nests, where that
-/// [`one_of`](crate::one_of) is.
+/// A run that stopped because it would have gone deeper into [`lazy`](crate::lazy) decoders than
+/// a run goes: the limit, and where the `lazy` it did not enter is.
 ///
 /// It is not an issue and says nothing about whether the input conforms. It keeps where the run
 /// stopped as a [`Pointer`], a location alone, which carries nothing of the run.
@@ -111,50 +109,23 @@ pub struct Stopped {
 /// [`Issues`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StopInner {
-    exceeded: Limit,
+    limit: u32,
     path: Pointer,
 }
 
-/// A limit a run stops at rather than go past.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Limit {
-    /// A run goes at most 128 `lazy` decoders deep.
-    Lazy,
-    /// The metadata of an issue nests lists, records and issues at most 256 deep. This limit is
-    /// this crate's own, not the Raoh Specification's.
-    Metadata,
-}
-
-impl Limit {
-    /// The number the limit is.
-    pub fn value(self) -> u32 {
-        match self {
-            Limit::Lazy => crate::path::LAZY_DEPTH_LIMIT,
-            Limit::Metadata => crate::meta::META_DEPTH as u32,
-        }
-    }
-}
-
 impl Stopped {
-    pub(crate) fn new(exceeded: Limit, path: Pointer) -> Self {
+    pub(crate) fn new(limit: u32, path: Pointer) -> Self {
         Self {
-            inner: Box::new(StopInner { exceeded, path }),
+            inner: Box::new(StopInner { limit, path }),
         }
     }
 
-    /// The limit the run would have gone past.
-    pub fn exceeded(&self) -> Limit {
-        self.inner.exceeded
-    }
-
-    /// The number that limit is: 128 for `lazy` decoders, 256 for metadata.
+    /// The deepest a run goes into `lazy` decoders.
     pub fn limit(&self) -> u32 {
-        self.inner.exceeded.value()
+        self.inner.limit
     }
 
-    /// Where the `lazy` the run did not enter is, or the `one_of` that would have nested its
-    /// metadata too deep.
+    /// Where the `lazy` the run did not enter is.
     pub fn path(&self) -> &Pointer {
         &self.inner.path
     }
@@ -165,18 +136,11 @@ impl Stopped {
 /// control character or a line separator in a member name as an escape, and a backslash as two.
 impl fmt::Display for Stopped {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.inner.exceeded {
-            Limit::Lazy => write!(
-                f,
-                "a run would go deeper than {} lazy decoders at ",
-                self.limit()
-            )?,
-            Limit::Metadata => write!(
-                f,
-                "a run would nest the metadata of an issue deeper than {} at ",
-                self.limit()
-            )?,
-        }
+        write!(
+            f,
+            "a run would go deeper than {} lazy decoders at ",
+            self.inner.limit
+        )?;
         self.inner.path.fmt_for_log(f, "the root")
     }
 }
@@ -225,11 +189,11 @@ mod tests {
     fn a_stop_says_its_limit_and_where_it_stopped() {
         let at: Pointer = ["children", "0"].into_iter().collect();
         assert_eq!(
-            Stopped::new(Limit::Lazy, at).to_string(),
+            Stopped::new(128, at).to_string(),
             "a run would go deeper than 128 lazy decoders at /children/0"
         );
         assert_eq!(
-            Stopped::new(Limit::Lazy, Pointer::root()).to_string(),
+            Stopped::new(128, Pointer::root()).to_string(),
             "a run would go deeper than 128 lazy decoders at the root"
         );
     }
@@ -237,7 +201,7 @@ mod tests {
     #[test]
     fn gather_passes_a_stop_on_and_keeps_the_issues_it_had() {
         let mut issues: Issues = Issue::new("first").into();
-        let stop = Stopped::new(Limit::Lazy, Pointer::root());
+        let stop = Stopped::new(128, Pointer::root());
         let gathered = gather::<()>(&mut issues, Err(stop.clone().into()));
         assert_eq!(gathered, Err(stop));
         assert_eq!(issues.len(), 1);

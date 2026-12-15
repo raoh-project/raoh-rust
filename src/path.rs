@@ -76,7 +76,7 @@ impl<'a> Path<'a> {
     /// the run, or the stop of the run when it is already as deep as a run goes.
     pub(crate) fn enter_lazy(&self) -> Result<Path<'a>, Stopped> {
         if self.lazy_depth >= LAZY_DEPTH_LIMIT {
-            return Err(Stopped::new(crate::error::Limit::Lazy, self.to_pointer()));
+            return Err(Stopped::new(LAZY_DEPTH_LIMIT, self.to_pointer()));
         }
         Ok(Path {
             lazy_depth: self.lazy_depth + 1,

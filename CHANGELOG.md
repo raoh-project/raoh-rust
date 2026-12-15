@@ -4,13 +4,14 @@
 
 ### Changed
 
-- A `Node` nests arrays and objects at most 128 deep, as deeply as `from_str` reads them, and a
-  `MetaValue` nests lists, records and issues at most 256 deep. `Node::depth` and
-  `MetaValue::depth` say how deep one is. A program could build either as deeply as it liked,
-  and dropping, cloning, comparing, hashing or writing one went a call deeper on the thread's
-  stack for each level, so a value nested 100000 deep overflowed the stack: dropping input after
-  a run had stopped in it aborted the process. Now every value a program can build is one those
-  operations go down within a bounded stack, on every target.
+- A `Node` nests arrays and objects at most 128 deep, as deeply as `from_str` reads them, and
+  `Node::depth` says how deep one is. A program could build one as deeply as it liked, and
+  dropping, cloning, comparing, formatting or decoding it went a call deeper on the thread's
+  stack for each level, so a node nested 100000 deep overflowed the stack: dropping input after a
+  run had stopped in it aborted the process. Now the stack those operations take is bounded; on
+  Linux, macOS and Windows every one of them on the deepest node fits in 256 KiB. Metadata keeps
+  no such bound, so that how deep it nests never changes what a decoder gives: a `one_of` whose
+  candidates fail deep inside one another still reports `one_of_failed`.
 - `Node::Array` holds a `JsonArray` instead of a `Vec<Node>`. `JsonArray::new` and its `TryFrom`
   build one from a `Vec<Node>` and refuse, with `BuildError::TooDeep`, an element nested 128
   deep already. It derefs to `[Node]`, goes over its elements with `IntoIterator` by value or by
@@ -20,21 +21,6 @@
   implemented for `Vec<Node>`, which is not a node.
 - `JsonObject::new` gives a `BuildError` instead of a `String`: `NameTwice` with the name that is
   there twice, or `TooDeep`.
-- `MetaValue::List` holds a `MetaList` instead of a `Vec<MetaValue>`, and `MetaValue::Record` a
-  `MetaRecord` instead of a `BTreeMap<String, MetaValue>`. Each is built `From` the collection it
-  replaces or collected, derefs to a slice or the map, goes over its values with `IntoIterator`
-  by value or by reference, and gives the collection back with `into_vec` or `into_map`.
-  `MetaValue::from` a vector or an array, and collecting pairs into a `MetaValue`, build them as
-  before. Building one that would be nested more than 256 deep panics, and so does
-  `Issue::with_meta` given a value nested 256 deep, since issues holding the issue would be
-  nested deeper.
-- A `one_of` whose `one_of_failed` would hold metadata nested more than 256 deep stops the run,
-  as a `lazy` past the limit of a run does, with `Stopped::exceeded` giving `Limit::Metadata` and
-  `Stopped::path` the path of that `one_of`. Each `one_of` that fails inside the candidate of
-  another nests its issues three levels deeper. `Stopped::limit` gives the number of the limit
-  the run would have gone past. This limit is this crate's own, for the stack Rust takes to go
-  down nested values; the Raoh Specification does not promise that a decoder built from finitely
-  many parts runs within the host's stack, and no case of its suite nests `oneOf` that deep.
 - `Elements::get` is `Elements::element`, and `Members::get` is `Members::member`. A type that
   has a `get` of its own, or derefs to one that has, as `JsonArray`, `JsonObject` and
   `serde_json`'s `Vec<Value>` and `Map` do, gave its own `get` or the trait's depending on whether

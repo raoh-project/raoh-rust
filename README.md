@@ -88,8 +88,8 @@ assert_eq!(
 ```
 
 A decode that gives no value gives a `DecodeError`: `DecodeError::Issues` for input that does
-not conform, or `DecodeError::Stopped` for a run that would have gone past a limit of a run
-(see [Recursive structures](#recursive-structures)). `Issues` implements `std::error::Error`
+not conform, or `DecodeError::Stopped` for a run that went deeper into `lazy` decoders than a run
+goes (see [Recursive structures](#recursive-structures)). `Issues` implements `std::error::Error`
 and `serde::Serialize`, so it can be returned from a handler or written out as the response body
 as it is.
 
@@ -147,7 +147,6 @@ Raoh for Java resolves these issues too.
 
 `meta` holds each value with its type, as a `MetaValue`: a `float` bound of 0.1 is the `f32`
 nearest 0.1 and appears in a message as `0.1`, a decimal keeps its scale, and a date is a date.
-Lists, records and issues nest in it at most 256 deep; building a deeper one panics.
 
 `Issues` keeps them in the order they were found. `flatten()` groups the English messages by
 path, and `to_json()` gives the `[{"path", "code", "message", "meta"}]` form, which is also what
@@ -390,14 +389,6 @@ any input, stops the run before the decoder inside the 129th `lazy` is built or 
 stopped run is not an issue: `recover` does not replace it, `one_of` does not try another
 candidate, and `object`, tuples, `list` and `dict` neither gather it nor go on. Nothing converts a
 `Stopped` into `Issues`.
-
-A run also stops at a `one_of` whose `one_of_failed` would hold metadata nested more than 256
-deep. Each `one_of` that fails inside a candidate of another nests the issues three levels
-deeper, so a decoder failing through a `one_of` at every level of 85 nested arrays stops there,
-with `Stopped::exceeded` giving `Limit::Metadata` and the path of that `one_of`. This limit is
-raoh-rust's own, for the stack Rust takes to go down nested values, and not one the Raoh
-Specification fixes; the specification does not promise that a decoder built from finitely many
-parts runs within the host's stack.
 
 The count travels in the `Path` a decoder is given. A decoder you write passes that path, or one
 made from it with `key` or `index`, to the decoders it calls, and passes their stop on, as `?`

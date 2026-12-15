@@ -1,8 +1,8 @@
 use crate::codes;
 use crate::decoder::Decoder;
-use crate::error::{DecodeError, Limit, Stopped};
+use crate::error::{DecodeError, Stopped};
 use crate::issue::{Issue, Issues};
-use crate::meta::{META_DEPTH, MetaValue};
+use crate::meta::MetaValue;
 use crate::path::Path;
 
 /// A decoder that tries each decoder of `alternatives` in order and gives the first success.
@@ -13,10 +13,6 @@ use crate::path::Path;
 /// are kept as issues, so their messages are written in whatever language the whole is.
 ///
 /// A run that stops in an alternative stays stopped: the alternatives after it are not tried.
-/// A run also stops, with [`Limit::Metadata`], at a `one_of` whose `one_of_failed` would hold
-/// metadata nested more than 256 deep, which each `one_of` failing inside a candidate of another
-/// nests three levels deeper. That limit is this crate's own, not the Raoh Specification's: it
-/// bounds the stack that dropping, cloning, comparing and writing the issues take.
 ///
 /// ```
 /// use raoh::json::prelude::*;
@@ -78,14 +74,8 @@ fn try_alternative<T>(
     }
 }
 
-/// The `one_of_failed` issue at `path`, listing each alternative's issues in order, or a stop if
-/// its `candidates`, a list of records each holding issues, would nest metadata past
-/// [`META_DEPTH`].
+/// The `one_of_failed` issue at `path`, listing each alternative's issues in order.
 fn none_succeeded(path: &Path<'_>, failures: Vec<Issues>) -> DecodeError {
-    let deepest = failures.iter().map(Issues::depth).max().unwrap_or(0);
-    if 2 + deepest >= META_DEPTH {
-        return Stopped::new(Limit::Metadata, path.to_pointer()).into();
-    }
     let candidates: Vec<MetaValue> = failures
         .into_iter()
         .enumerate()
