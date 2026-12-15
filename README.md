@@ -480,6 +480,14 @@ messages-ja: conformant.
 The runner reads each suite file into `Node`s and gives each case's input to the decoder as the
 node it is.
 
+Some forms put conditions on their arguments, under `requires` in the catalogue: `range` and
+`between` take ordered bounds, `one_of` distinct values, `contains_all` at least one element, and
+so on. A form that breaks one is not a decoder, so this crate panics when it would build one, and
+no case of the suite holds one. Before the cases, the runner holds the crate to each of them
+instead: for every condition of the catalogue, on every kind of receiver, it builds a decoder that
+breaks it, which has to panic naming the condition, and one that meets it, which has to build. A
+condition the catalogue has and the runner does not probe, or the other way round, fails the run.
+
 The specification does not cover the API. Where this crate's API differs from Raoh for Java's:
 
 - Combining is done with tuples and `object`, not `combine`. There is no `nested`, because a

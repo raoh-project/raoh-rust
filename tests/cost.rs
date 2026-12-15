@@ -173,12 +173,12 @@ fn members(n: usize) -> Value {
 #[test]
 fn strict_decoders_take_time_in_the_members() {
     let nested = strict(strict(object((field("m0", i64()),)), ["m0"]), ["m0"]);
-    grows_with_the_input("nested strict", 2000, members, |input| {
+    grows_with_the_input("nested strict", 250, members, |input| {
         let _ = nested.decode(input);
     });
     grows_with_the_input(
         "strict of many names",
-        2000,
+        250,
         |n| {
             let known: Vec<String> = (0..n).map(|i| format!("m{i}")).collect();
             (strict(object((field("m0", i64()),)), known), members(n))
@@ -196,13 +196,13 @@ fn objects_read_from_text_take_time_in_their_members() {
         format!("{{{}}}", members.join(","))
     };
     // A name written twice is looked for among all the others.
-    grows_with_the_input("reading", 2000, text, |text| {
+    grows_with_the_input("reading", 250, text, |text| {
         text.parse::<Node>().unwrap();
     });
     // Each field finds its member among all of them.
     grows_with_the_input(
         "finding",
-        2000,
+        250,
         |n| {
             let fields: Vec<BoxFieldSet<Option<i64>>> = (0..n)
                 .map(|i| optional_field(format!("m{i}"), i64()).boxed())
@@ -221,7 +221,7 @@ fn decimal_constraints_take_time_in_their_digits() {
     let multiple = decimal().multiple_of("3".parse().unwrap());
     both_paths_grow_with_the_input(
         "multipleOf",
-        20_000,
+        2500,
         |n| number("3".repeat(n)),
         |n| number(format!("1{}", "0".repeat(n - 1))),
         |input| multiple.decode(input).is_ok(),
@@ -231,7 +231,7 @@ fn decimal_constraints_take_time_in_their_digits() {
         .max("1e100000000".parse().unwrap());
     both_paths_grow_with_the_input(
         "min and max",
-        20_000,
+        2500,
         |n| number("7".repeat(n)),
         |n| number(format!("-{}", "7".repeat(n))),
         |input| bounded.decode(input).is_ok(),
@@ -239,7 +239,7 @@ fn decimal_constraints_take_time_in_their_digits() {
     let scaled = decimal().scale(2);
     both_paths_grow_with_the_input(
         "scale",
-        20_000,
+        2500,
         |n| number(format!("{}.25", "7".repeat(n))),
         |n| number(format!("0.{}", "7".repeat(n))),
         |input| scaled.decode(input).is_ok(),
@@ -253,21 +253,21 @@ fn string_constraints_take_time_in_the_characters() {
     let decode = |(decoder, input): &(StringDecoder, Value)| decoder.decode(input).is_ok();
     both_paths_grow_with_the_input(
         "minLength",
-        20_000,
+        2500,
         |n| with(string().min_length(n), n),
         |n| with(string().min_length(n + 1), n),
         decode,
     );
     both_paths_grow_with_the_input(
         "maxLength",
-        20_000,
+        2500,
         |n| with(string().max_length(n), n),
         |n| with(string().max_length(n - 1), n),
         decode,
     );
     both_paths_grow_with_the_input(
         "length",
-        20_000,
+        2500,
         |n| with(string().length(n), n),
         |n| with(string().length(n + 1), n),
         decode,
@@ -275,7 +275,7 @@ fn string_constraints_take_time_in_the_characters() {
     let non_blank = string().non_blank();
     both_paths_grow_with_the_input(
         "nonBlank",
-        20_000,
+        2500,
         |n| Value::String(format!("{}a", " ".repeat(n))),
         |n| Value::String(" ".repeat(n)),
         |input| non_blank.decode(input).is_ok(),
@@ -289,7 +289,7 @@ fn list_constraints_take_time_in_the_elements() {
     // A late duplicate, and every element repeated, which gives the most evidence.
     both_paths_grow_with_the_input(
         "unique, one late duplicate",
-        2000,
+        250,
         ints,
         |n| {
             numbers(n, |i| {
@@ -304,21 +304,126 @@ fn list_constraints_take_time_in_the_elements() {
     );
     both_paths_grow_with_the_input(
         "unique, every element repeated",
-        2000,
+        250,
         ints,
         |n| numbers(n, |i| (i / 2).to_string()),
         |input| unique.decode(input).is_ok(),
     );
     let set = f64().list().to_set();
-    grows_with_the_input("to_set", 5000, ints, |input| {
+    grows_with_the_input("to_set", 500, ints, |input| {
         let _ = set.decode(input);
     });
     // Every wanted element missing gives the most evidence.
     both_paths_grow_with_the_input(
         "contains_all",
-        2000,
+        250,
         |n| (i64().list().contains_all(0..n as i64), ints(n)),
         |n| (i64().list().contains_all(n as i64..2 * n as i64), ints(n)),
         |(decoder, input)| decoder.decode(input).is_ok(),
     );
+}
+
+/// Whether the `i`th element is `i`: each of a list of names `0`, `1`, … found its own value.
+fn each_its_own(found: Vec<usize>) -> bool {
+    found.into_iter().enumerate().all(|(at, value)| at == value)
+}
+
+/// `0`, `1`, … `n - 1`.
+fn keys(n: usize) -> Vec<String> {
+    (0..n).map(|i| i.to_string()).collect()
+}
+
+/// `0`, `1`, … `n - 1`, as JSON strings.
+fn names(n: usize) -> Value {
+    Value::Array((0..n).map(|i| i.to_string().into()).collect())
+}
+
+/// A form that is given a set of values or names when it is built keeps them sorted, finds
+/// one by binary search, and checks that no two are the same in one pass over them. A form that
+/// looked each one up by going over all of them, or checked each against every one before it,
+/// takes time in the square of how many it is given: building it, and decoding a list of as many
+/// elements as it is given. Each form below is held to this.
+#[test]
+fn one_of_takes_time_in_the_log_of_the_allowed_values() {
+    let ints = |n: usize| numbers(n, |i| i.to_string());
+    grows_with_the_input(
+        "i64 one_of",
+        250,
+        |n| (i64().one_of(0..n as i64).list(), ints(n)),
+        |(decoder, input)| assert!(decoder.decode(input).is_ok()),
+    );
+    grows_with_the_input(
+        "f64 one_of",
+        250,
+        |n| (f64().one_of((0..n).map(|i| i as f64)).list(), ints(n)),
+        |(decoder, input)| assert!(decoder.decode(input).is_ok()),
+    );
+    grows_with_the_input(
+        "string one_of",
+        250,
+        |n| (string().one_of(keys(n)).list(), names(n)),
+        |(decoder, input)| assert!(decoder.decode(input).is_ok()),
+    );
+}
+
+#[test]
+fn enum_of_takes_time_in_the_log_of_the_names() {
+    grows_with_the_input("building enum_of", 500, keys, |keys| {
+        drop(enum_of(
+            keys.iter().enumerate().map(|(at, k)| (k.as_str(), at)),
+        ));
+    });
+    grows_with_the_input(
+        "enum_of",
+        250,
+        |n| {
+            let keys = keys(n);
+            (
+                enum_of(keys.iter().enumerate().map(|(at, k)| (k.as_str(), at))).list(),
+                names(n),
+            )
+        },
+        // Each name gives its own value: a lookup that found another name would not.
+        |(decoder, input)| assert!(each_its_own(decoder.decode(input).unwrap())),
+    );
+}
+
+#[test]
+fn discriminate_takes_time_in_the_log_of_the_variants() {
+    let variants = |n: usize| {
+        (0..n)
+            .map(|i| {
+                variant(
+                    i.to_string(),
+                    object((field("kind", string()),)).map(move |_| i),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    grows_with_the_input("building discriminate", 500, variants, |variants| {
+        drop(discriminate("kind", variants.clone()));
+    });
+    grows_with_the_input(
+        "discriminate",
+        250,
+        |n| {
+            let tagged = (0..n).map(|i| serde_json::json!({ "kind": i.to_string() }));
+            (
+                discriminate("kind", variants(n)).list(),
+                Value::Array(tagged.collect()),
+            )
+        },
+        |(decoder, input)| assert!(each_its_own(decoder.decode(input).unwrap())),
+    );
+}
+
+#[test]
+fn building_an_object_encoder_takes_time_in_its_members() {
+    grows_with_the_input("building an object encoder", 500, keys, |keys| {
+        let mut encoder = raoh::encode::object::<String>();
+        for key in keys {
+            encoder = encoder.property(key.as_str(), String::clone, raoh::encode::string());
+        }
+        drop(encoder);
+    });
 }

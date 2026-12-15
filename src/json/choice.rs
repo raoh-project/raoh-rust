@@ -1,8 +1,10 @@
+use super::requires::Distinct;
 use super::string::{StringDecoder, string};
 use super::{Json, View};
 use super::{missing, type_mismatch};
 use crate::decoder::Decoder;
 use crate::error::DecodeError;
+use crate::internal::{INTERNAL, Internal};
 use crate::issue::Issue;
 use crate::path::Path;
 use crate::{codes, message_keys};
@@ -29,20 +31,20 @@ use std::borrow::Cow;
 /// # Panics
 ///
 /// When two names are equal under ASCII case folding, such as `a` and `A`.
+#[track_caller]
 pub fn enum_of<'a, T: Clone>(
     variants: impl IntoIterator<Item = (&'a str, T)>,
 ) -> EnumOf<T, StringDecoder> {
-    let variants: Vec<(String, T)> = variants
-        .into_iter()
-        .map(|(name, value)| (name.to_ascii_lowercase(), value))
-        .collect();
-    for (i, (name, _)) in variants.iter().enumerate() {
-        if variants[..i].iter().any(|(earlier, _)| earlier == name) {
-            panic!("enum names equal to '{name}' under ASCII case folding appear twice");
-        }
-    }
-    let mut allowed: Vec<String> = variants.iter().map(|(name, _)| name.clone()).collect();
-    allowed.sort();
+    let variants = Distinct::new(
+        variants
+            .into_iter()
+            .map(|(name, value)| (name.to_ascii_lowercase(), value))
+            .collect(),
+        |(name, _)| name.as_str(),
+        str::cmp,
+        |name| format!("enum names equal to '{name}' under ASCII case folding appear twice"),
+    );
+    let allowed = variants.iter().map(|(name, _)| name.clone()).collect();
     EnumOf {
         variants,
         allowed,
@@ -54,7 +56,7 @@ pub fn enum_of<'a, T: Clone>(
 /// The decoder [`enum_of`] returns.
 #[derive(Clone, Debug)]
 pub struct EnumOf<T, S> {
-    variants: Vec<(String, T)>,
+    variants: Distinct<(String, T), str>,
     allowed: Vec<String>,
     string: S,
     message: Option<String>,
@@ -86,8 +88,7 @@ impl<T: Clone, S: Decoder<Json, Output = String>> Decoder<Json> for EnumOf<T, S>
     fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<T, DecodeError> {
         let name = self.string.decode_at(input, path)?.to_ascii_lowercase();
         self.variants
-            .iter()
-            .find(|(candidate, _)| *candidate == name)
+            .get(&name)
             .map(|(_, value)| value.clone())
             .ok_or_else(|| {
                 let issue = Issue::at_path(path, codes::INVALID_FORMAT)
@@ -167,23 +168,6 @@ impl<S: Decoder<Json, Output = String>> Decoder<Json> for Literal<S> {
     }
 }
 
-/// The tags of `variants`, sorted by code point.
-///
-/// # Panics
-///
-/// When two variants have the same tag.
-fn sorted_tags<V: Variants>(variants: &V) -> Vec<String> {
-    let tags = variants.tags();
-    for (i, tag) in tags.iter().enumerate() {
-        if tags[..i].contains(tag) {
-            panic!("duplicate variant tag '{tag}'");
-        }
-    }
-    let mut allowed: Vec<String> = tags.into_iter().map(str::to_owned).collect();
-    allowed.sort();
-    allowed
-}
-
 /// A decoder of an object whose string member `tag_field` names the variant that decodes it.
 ///
 /// `variants` is a tuple, or a `Vec`, of [`variant`]s with the same output. The tag is read as
@@ -212,15 +196,16 @@ fn sorted_tags<V: Variants>(variants: &V) -> Vec<String> {
 /// # Panics
 ///
 /// When two variants have the same tag.
+#[track_caller]
 pub fn discriminate<V: Variants>(
     tag_field: impl Into<Cow<'static, str>>,
     variants: V,
 ) -> Discriminate<V> {
-    let allowed = sorted_tags(&variants);
+    let tags = tags(&variants);
     Discriminate {
         tag_field: tag_field.into(),
         variants,
-        allowed,
+        tags,
     }
 }
 
@@ -229,13 +214,51 @@ pub fn discriminate<V: Variants>(
 pub struct Discriminate<V> {
     tag_field: Cow<'static, str>,
     variants: V,
-    allowed: Vec<String>,
+    tags: Tags,
 }
 
-fn not_allowed(path: &Path<'_>, tag_field: &str, allowed: &[String]) -> DecodeError {
-    Issue::at_path(&path.key(tag_field), codes::NOT_ALLOWED)
-        .with_meta("allowed", allowed.to_vec())
-        .into()
+/// The tag of each variant, with where the variant is among them.
+type Tags = Distinct<(String, usize), str>;
+
+/// The tags of `variants`.
+///
+/// # Panics
+///
+/// When two variants have the same tag.
+#[track_caller]
+fn tags<V: Variants>(variants: &V) -> Tags {
+    Distinct::new(
+        variants
+            .tags(INTERNAL)
+            .into_iter()
+            .enumerate()
+            .map(|(at, tag)| (tag.to_owned(), at))
+            .collect(),
+        |(tag, _)| tag.as_str(),
+        str::cmp,
+        |tag| format!("duplicate variant tag '{tag}'"),
+    )
+}
+
+/// What the variant `tag` names gives for `input`, or `not_allowed` at the tag's path, with every
+/// tag sorted by code point, when no variant has that tag.
+fn decode_variant<V: Variants>(
+    variants: &V,
+    tags: &Tags,
+    tag_field: &str,
+    tag: &str,
+    input: &Json,
+    path: &Path<'_>,
+) -> Result<V::Output, DecodeError> {
+    match tags.get(tag) {
+        Some(&(_, at)) => variants.decode_variant(at, input, path, INTERNAL),
+        None => {
+            let allowed: Vec<String> = tags.iter().map(|(tag, _)| tag.clone()).collect();
+            Err(Issue::at_path(&path.key(tag_field), codes::NOT_ALLOWED)
+                .with_meta("allowed", allowed)
+                .into())
+        }
+    }
 }
 
 impl<V: Variants> Decoder<Json> for Discriminate<V> {
@@ -250,9 +273,14 @@ impl<V: Variants> Decoder<Json> for Discriminate<V> {
             }
             _ => return Err(type_mismatch(&at, "object", input).into()),
         };
-        self.variants
-            .decode_variant(&tag, input, path)
-            .unwrap_or_else(|| Err(not_allowed(path, &self.tag_field, &self.allowed)))
+        decode_variant(
+            &self.variants,
+            &self.tags,
+            &self.tag_field,
+            &tag,
+            input,
+            path,
+        )
     }
 }
 
@@ -277,17 +305,18 @@ impl<V: Variants> Decoder<Json> for Discriminate<V> {
 /// # Panics
 ///
 /// When two variants have the same tag.
+#[track_caller]
 pub fn discriminate_by<T, V: Variants>(
     tag_field: impl Into<Cow<'static, str>>,
     tag: T,
     variants: V,
 ) -> DiscriminateBy<T, V> {
-    let allowed = sorted_tags(&variants);
+    let tags = tags(&variants);
     DiscriminateBy {
         tag_field: tag_field.into(),
         tag,
         variants,
-        allowed,
+        tags,
     }
 }
 
@@ -297,7 +326,7 @@ pub struct DiscriminateBy<T, V> {
     tag_field: Cow<'static, str>,
     tag: T,
     variants: V,
-    allowed: Vec<String>,
+    tags: Tags,
 }
 
 impl<T: Decoder<Json, Output = String>, V: Variants> Decoder<Json> for DiscriminateBy<T, V> {
@@ -305,9 +334,14 @@ impl<T: Decoder<Json, Output = String>, V: Variants> Decoder<Json> for Discrimin
 
     fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<V::Output, DecodeError> {
         let tag = self.tag.decode_at(input, path)?;
-        self.variants
-            .decode_variant(&tag, input, path)
-            .unwrap_or_else(|| Err(not_allowed(path, &self.tag_field, &self.allowed)))
+        decode_variant(
+            &self.variants,
+            &self.tags,
+            &self.tag_field,
+            &tag,
+            input,
+            path,
+        )
     }
 }
 
@@ -338,16 +372,17 @@ pub trait Variants: sealed::Sealed {
 
     /// The tag of every variant.
     #[doc(hidden)]
-    fn tags(&self) -> Vec<&str>;
+    fn tags(&self, _: Internal) -> Vec<&str>;
 
-    /// The result of the variant named `tag`, or `None` when no variant has that tag.
+    /// The result of the variant at `at`, in the order of [`tags`](Variants::tags).
     #[doc(hidden)]
     fn decode_variant(
         &self,
-        tag: &str,
+        at: usize,
         input: &Json,
         path: &Path<'_>,
-    ) -> Option<Result<Self::Output, DecodeError>>;
+        _: Internal,
+    ) -> Result<Self::Output, DecodeError>;
 }
 
 impl<D> sealed::Sealed for Vec<Variant<D>> {}
@@ -355,19 +390,18 @@ impl<D> sealed::Sealed for Vec<Variant<D>> {}
 impl<D: Decoder<Json>> Variants for Vec<Variant<D>> {
     type Output = D::Output;
 
-    fn tags(&self) -> Vec<&str> {
+    fn tags(&self, _: Internal) -> Vec<&str> {
         self.iter().map(|v| v.tag.as_ref()).collect()
     }
 
     fn decode_variant(
         &self,
-        tag: &str,
+        at: usize,
         input: &Json,
         path: &Path<'_>,
-    ) -> Option<Result<Self::Output, DecodeError>> {
-        self.iter()
-            .find(|v| v.tag == tag)
-            .map(|v| v.decoder.decode_at(input, path))
+        _: Internal,
+    ) -> Result<Self::Output, DecodeError> {
+        self[at].decoder.decode_at(input, path)
     }
 }
 
@@ -380,25 +414,22 @@ macro_rules! variants {
         {
             type Output = $First::Output;
 
-            fn tags(&self) -> Vec<&str> {
+            fn tags(&self, _: Internal) -> Vec<&str> {
                 vec![&self.$first.tag $(, &self.$idx.tag)*]
             }
 
             fn decode_variant(
                 &self,
-                tag: &str,
+                at: usize,
                 input: &Json,
                 path: &Path<'_>,
-            ) -> Option<Result<Self::Output, DecodeError>> {
-                if self.$first.tag == tag {
-                    return Some(self.$first.decoder.decode_at(input, path));
+                _: Internal,
+            ) -> Result<Self::Output, DecodeError> {
+                match at {
+                    $first => self.$first.decoder.decode_at(input, path),
+                    $($idx => self.$idx.decoder.decode_at(input, path),)*
+                    _ => unreachable!("a tuple of variants has no variant at {at}"),
                 }
-                $(
-                    if self.$idx.tag == tag {
-                        return Some(self.$idx.decoder.decode_at(input, path));
-                    }
-                )*
-                None
             }
         }
     };
@@ -410,7 +441,7 @@ for_tuples!(variants);
 mod tests {
     use super::*;
     use crate::MetaValue;
-    use crate::json::{field, i64, object};
+    use crate::json::{JsonDecoderExt, field, i64, object};
     use serde_json::json;
 
     fn shape() -> impl Decoder<Json, Output = i64> {
@@ -439,6 +470,81 @@ mod tests {
                 .unwrap(),
             6
         );
+    }
+
+    #[test]
+    fn each_tag_picks_its_own_variant_though_tags_sort_otherwise() {
+        // Declared square, rect; sorted rect, square.
+        let area = |input| shape().decode(&input).unwrap();
+        assert_eq!(area(json!({"kind": "square", "side": 3})), 9);
+        assert_eq!(area(json!({"kind": "rect", "w": 2, "h": 3})), 6);
+
+        // Declared in an order code point order does not keep: "9" sorts after "10".
+        let tags = ["b", "9", "a", "10", "c"];
+        let variants: Vec<_> = tags
+            .iter()
+            .enumerate()
+            .map(|(at, &tag)| variant(tag, string().map(move |_| at)))
+            .collect();
+        let picked = discriminate_by("kind", string(), variants);
+        for (at, tag) in tags.iter().enumerate() {
+            assert_eq!(picked.decode(&json!(tag)).unwrap(), at, "{tag}");
+        }
+        let issue = first(picked.decode(&json!("d")));
+        assert_eq!(
+            issue.meta()["allowed"],
+            MetaValue::from(vec!["10", "9", "a", "b", "c"])
+        );
+    }
+
+    #[test]
+    fn discriminate_by_looks_up_the_tag_its_decoder_gives() {
+        let shape = discriminate_by(
+            "kind",
+            object((field("kind", string().trim().lowercase()),)).map(|(k,)| k),
+            (variant(
+                "square",
+                object((field("side", i64()),)).map(|(s,)| s * s),
+            ),),
+        );
+        assert_eq!(
+            shape
+                .decode(&json!({"kind": " SQUARE ", "side": 4}))
+                .unwrap(),
+            16
+        );
+    }
+
+    #[test]
+    fn no_variants_allow_no_tag() {
+        let none = discriminate("kind", Vec::<Variant<crate::json::IntDecoder<i64>>>::new());
+        let issue = first(none.decode(&json!({"kind": "a"})));
+        assert_eq!(issue.code(), "not_allowed");
+        assert_eq!(
+            issue.meta()["allowed"],
+            MetaValue::from(Vec::<String>::new())
+        );
+    }
+
+    #[test]
+    fn what_the_picked_variant_gives_wrong_is_given_as_it_is() {
+        let issue = first(shape().decode(&json!({"kind": "square"})));
+        assert_eq!(issue.code(), "required");
+        assert_eq!(issue.path().to_string(), "/side");
+
+        fn nested() -> crate::BoxDecoder<Json, usize> {
+            crate::lazy(nested).list().map(|inner| inner.len()).boxed()
+        }
+        let deep = (0..129).fold(json!([]), |inner, _| json!([inner]));
+        let picked = discriminate(
+            "kind",
+            vec![variant(
+                "deep",
+                object((field("v", nested()),)).map(|(v,)| v),
+            )],
+        );
+        let found = picked.decode(&json!({"kind": "deep", "v": deep}));
+        assert!(matches!(found, Err(DecodeError::Stopped(_))), "{found:?}");
     }
 
     #[test]

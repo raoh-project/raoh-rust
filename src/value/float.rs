@@ -1,5 +1,6 @@
 //! Floats as the value model holds them: one NaN, two zeros, and a total order.
 
+use crate::internal::{INTERNAL, Internal};
 use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
@@ -30,50 +31,50 @@ pub trait Float:
 
     /// Whether this is NaN.
     #[doc(hidden)]
-    fn nan(self) -> bool;
+    fn nan(self, _: Internal) -> bool;
 
     /// Whether this is +∞ or -∞.
     #[doc(hidden)]
-    fn infinite(self) -> bool;
+    fn infinite(self, _: Internal) -> bool;
 
     /// Whether the sign bit is set.
     #[doc(hidden)]
-    fn negative_sign(self) -> bool;
+    fn negative_sign(self, _: Internal) -> bool;
 
     /// Compares as [`f64::total_cmp`] does.
     #[doc(hidden)]
-    fn total(self, other: Self) -> Ordering;
+    fn total(self, other: Self, _: Internal) -> Ordering;
 
     /// The bits of the value, with every NaN given the same bits.
     #[doc(hidden)]
-    fn canonical_bits(self) -> u64;
+    fn canonical_bits(self, _: Internal) -> u64;
 
     /// The JSON number rounded to this type once, or `None` when it cannot be read.
     #[doc(hidden)]
-    fn from_number(n: &crate::json::Number<'_>) -> Option<Self>;
+    fn from_number(n: &crate::json::Number<'_>, _: Internal) -> Option<Self>;
 }
 
 impl Float for f32 {
     const EXPECTED: &'static str = "float";
     const ZERO: Self = 0.0;
 
-    fn nan(self) -> bool {
+    fn nan(self, _: Internal) -> bool {
         self.is_nan()
     }
 
-    fn infinite(self) -> bool {
+    fn infinite(self, _: Internal) -> bool {
         self.is_infinite()
     }
 
-    fn negative_sign(self) -> bool {
+    fn negative_sign(self, _: Internal) -> bool {
         self.is_sign_negative()
     }
 
-    fn total(self, other: Self) -> Ordering {
+    fn total(self, other: Self, _: Internal) -> Ordering {
         self.total_cmp(&other)
     }
 
-    fn canonical_bits(self) -> u64 {
+    fn canonical_bits(self, _: Internal) -> u64 {
         if self.is_nan() {
             u64::from(f32::NAN.to_bits())
         } else {
@@ -82,7 +83,7 @@ impl Float for f32 {
     }
 
     /// From the lexeme, so that it is rounded once, to binary32, and not first to binary64.
-    fn from_number(n: &crate::json::Number<'_>) -> Option<Self> {
+    fn from_number(n: &crate::json::Number<'_>, _: Internal) -> Option<Self> {
         read(&n.lexeme())
     }
 }
@@ -91,23 +92,23 @@ impl Float for f64 {
     const EXPECTED: &'static str = "double";
     const ZERO: Self = 0.0;
 
-    fn nan(self) -> bool {
+    fn nan(self, _: Internal) -> bool {
         self.is_nan()
     }
 
-    fn infinite(self) -> bool {
+    fn infinite(self, _: Internal) -> bool {
         self.is_infinite()
     }
 
-    fn negative_sign(self) -> bool {
+    fn negative_sign(self, _: Internal) -> bool {
         self.is_sign_negative()
     }
 
-    fn total(self, other: Self) -> Ordering {
+    fn total(self, other: Self, _: Internal) -> Ordering {
         self.total_cmp(&other)
     }
 
-    fn canonical_bits(self) -> u64 {
+    fn canonical_bits(self, _: Internal) -> u64 {
         if self.is_nan() {
             f64::NAN.to_bits()
         } else {
@@ -115,7 +116,7 @@ impl Float for f64 {
         }
     }
 
-    fn from_number(n: &crate::json::Number<'_>) -> Option<Self> {
+    fn from_number(n: &crate::json::Number<'_>, _: Internal) -> Option<Self> {
         n.f64()
     }
 }
@@ -215,17 +216,17 @@ fn exact<F: Exact>(lexeme: &str) -> Option<F> {
 /// `min`, `max`, `range`, `positive`, `negative`, `non_negative`, `non_positive` and the sorting of
 /// `one_of`'s values compare with it, so -0 is below +0 and every value is comparable.
 pub fn float_order<F: Float>(a: F, b: F) -> Ordering {
-    match (a.nan(), b.nan()) {
+    match (a.nan(INTERNAL), b.nan(INTERNAL)) {
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Greater,
         (false, true) => Ordering::Less,
-        (false, false) => a.total(b),
+        (false, false) => a.total(b, INTERNAL),
     }
 }
 
 /// Whether two floats are the same value: +0 and -0 differ, and every NaN is the same.
 pub fn float_same<F: Float>(a: F, b: F) -> bool {
-    a.canonical_bits() == b.canonical_bits()
+    a.canonical_bits(INTERNAL) == b.canonical_bits(INTERNAL)
 }
 
 /// The canonical decimal of a finite non-zero float, as the significant digits, with no
@@ -265,11 +266,11 @@ fn split_exponential(text: &str) -> (String, i32) {
 /// (`1.0E7`, `1.0E-4`). Zeros are `0.0` and `-0.0`, and the others `NaN`, `Infinity` and
 /// `-Infinity`.
 pub(crate) fn float_message<F: Float>(v: F) -> String {
-    if v.nan() {
+    if v.nan(INTERNAL) {
         return "NaN".into();
     }
-    let sign = if v.negative_sign() { "-" } else { "" };
-    if v.infinite() {
+    let sign = if v.negative_sign(INTERNAL) { "-" } else { "" };
+    if v.infinite(INTERNAL) {
         return format!("{sign}Infinity");
     }
     // IEEE 754 equality, under which -0 is +0.
@@ -301,49 +302,68 @@ pub(crate) fn float_message<F: Float>(v: F) -> String {
 mod tests {
     use super::*;
 
-    /// `read` gives what `str::parse` gives, bit for bit, for lexemes in and out of the exact
-    /// range: digits up to 20, a point anywhere, exponents up to ±40, both signs.
+    /// Whether `read` gives what `str::parse` gives for `text`, bit for bit, as each type.
+    fn agree(text: &str) {
+        let f64_parsed: f64 = text.parse().unwrap();
+        let f32_parsed: f32 = text.parse().unwrap();
+        assert_eq!(
+            read::<f64>(text).unwrap().to_bits(),
+            f64_parsed.to_bits(),
+            "{text}"
+        );
+        assert_eq!(
+            read::<f32>(text).unwrap().to_bits(),
+            f32_parsed.to_bits(),
+            "{text}"
+        );
+    }
+
+    /// `read` gives what `str::parse` gives, bit for bit, on each side of every bound of the exact
+    /// reading: 19 and 20 digits, digits up to `MANTISSA` and past it, powers of ten in the table
+    /// and one past it, a point that scales the digits as an exponent does, both signs and every
+    /// way an exponent is written.
     #[test]
     fn reading_a_lexeme_rounds_as_parse_does() {
-        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut next = |bound: u64| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state % bound
-        };
-        for _ in 0..200_000 {
-            let digits = 1 + next(20) as usize;
-            let mut text = String::new();
-            if next(2) == 0 {
-                text.push('-');
+        let mantissas: Vec<u64> = vec![
+            0,
+            1,
+            7,
+            (1 << 24) - 1,
+            1 << 24,
+            (1 << 24) + 1,
+            (1 << 53) - 1,
+            1 << 53,
+            (1 << 53) + 1,
+            999_999_999_999_999_999,
+            9_999_999_999_999_999_999,
+        ];
+        // 20 digits, which the exact reading gives up on whatever they are.
+        let twenty = ["10000000000000000000", "12345678901234567890"];
+        let digits = mantissas
+            .iter()
+            .map(u64::to_string)
+            .chain(twenty.map(str::to_owned));
+        for body in digits {
+            for scale in [
+                -24i32, -23, -22, -21, -11, -10, -1, 0, 1, 10, 11, 21, 22, 23, 24,
+            ] {
+                for sign in ["", "-"] {
+                    for exponent in ["e", "E", "e+"] {
+                        if scale < 0 && exponent == "e+" {
+                            continue;
+                        }
+                        agree(&format!("{sign}{body}{exponent}{scale}"));
+                    }
+                    // The same scale written with a point: the digits keep their count.
+                    if scale < 0 && body.len() > scale.unsigned_abs() as usize {
+                        let (whole, fraction) =
+                            body.split_at(body.len() - scale.unsigned_abs() as usize);
+                        agree(&format!("{sign}{whole}.{fraction}"));
+                    }
+                    // A point and an exponent together.
+                    agree(&format!("{sign}{body}.5e{scale}"));
+                }
             }
-            let mut body: String = (0..digits)
-                .map(|_| char::from(b'0' + next(10) as u8))
-                .collect();
-            if body.len() > 1 && body.starts_with('0') {
-                body.replace_range(..1, "1");
-            }
-            text.push_str(&body);
-            if next(2) == 0 {
-                text.push('.');
-                text.extend((0..1 + next(8)).map(|_| char::from(b'0' + next(10) as u8)));
-            }
-            if next(2) == 0 {
-                text.push_str(&format!("e{}", next(81) as i64 - 40));
-            }
-            let f64_parsed: f64 = text.parse().unwrap();
-            let f32_parsed: f32 = text.parse().unwrap();
-            assert_eq!(
-                read::<f64>(&text).unwrap().to_bits(),
-                f64_parsed.to_bits(),
-                "{text}"
-            );
-            assert_eq!(
-                read::<f32>(&text).unwrap().to_bits(),
-                f32_parsed.to_bits(),
-                "{text}"
-            );
         }
         assert!(read::<f64>("-0").unwrap().is_sign_negative());
         assert!(read::<f32>("-0.0e5").unwrap().is_sign_negative());
@@ -521,10 +541,69 @@ mod tests {
         })
     }
 
+    /// Random lexemes, in and out of the exact range: digits up to 20, a point anywhere,
+    /// exponents up to ±40, both signs. The boundaries above are what decides; this looks for what
+    /// they leave out, and runs where time is not counted: `cargo test --release -- --ignored`.
+    #[test]
+    #[ignore = "a wide search, run in release by CI"]
+    fn reading_random_lexemes_rounds_as_parse_does() {
+        let mut bits = sample(usize::MAX);
+        let mut next = |bound: u64| bits.next().unwrap() % bound;
+        for _ in 0..200_000 {
+            let mut text = String::new();
+            if next(2) == 0 {
+                text.push('-');
+            }
+            let digits = 1 + next(20) as usize;
+            let mut body: String = (0..digits)
+                .map(|_| char::from(b'0' + next(10) as u8))
+                .collect();
+            if body.len() > 1 && body.starts_with('0') {
+                body.replace_range(..1, "1");
+            }
+            text.push_str(&body);
+            if next(2) == 0 {
+                text.push('.');
+                text.extend((0..1 + next(8)).map(|_| char::from(b'0' + next(10) as u8)));
+            }
+            if next(2) == 0 {
+                text.push_str(&format!("e{}", next(81) as i64 - 40));
+            }
+            agree(&text);
+        }
+    }
+
+    /// 3000 random floats of each type against the reference, for what the edges in the test
+    /// below leave out; run as the one above is.
+    #[test]
+    #[ignore = "a wide search, run in release by CI"]
+    fn the_canonical_decimal_of_random_floats_is_the_reference() {
+        for x in sample(3_000) {
+            let v = f32::from_bits(x as u32).abs();
+            if v.is_finite() && v != 0.0 {
+                assert_eq!(canonical_decimal(v), reference(v, f64::from(v)), "{v:e}");
+            }
+            let v = f64::from_bits(x).abs();
+            if v.is_finite() && v != 0.0 {
+                assert_eq!(canonical_decimal(v), reference(v, v), "{v:e}");
+            }
+        }
+    }
+
     #[test]
     fn the_canonical_decimal_is_the_one_the_specification_defines() {
-        let mut ties = vec!["1765629.25".parse::<f32>().unwrap()];
-        ties.extend(sample(3_000).map(|x| f32::from_bits(x as u32)));
+        // The two kinds of edge the shortest decimal turns on: a tie between two shortest
+        // decimals, and a power of two, whose gap below is half the gap above; and the least and
+        // greatest values, subnormal and normal. A few hundred others stand for the rest.
+        let mut ties = vec![
+            "1765629.25".parse::<f32>().unwrap(),
+            f32::from_bits(1),
+            f32::from_bits(0x007F_FFFF),
+            f32::MIN_POSITIVE,
+            f32::MAX,
+        ];
+        ties.extend((-149..128).step_by(7).map(|e| 2f32.powi(e)));
+        ties.extend(sample(300).map(|x| f32::from_bits(x as u32)));
         for v in ties
             .into_iter()
             .filter(|v| v.is_finite() && *v != 0.0)
@@ -535,9 +614,12 @@ mod tests {
         let mut doubles = vec![
             "-1749220892028010.25".parse::<f64>().unwrap(),
             5e-324,
+            f64::from_bits(0x000F_FFFF_FFFF_FFFF),
+            f64::MIN_POSITIVE,
             f64::MAX,
         ];
-        doubles.extend(sample(3_000).map(f64::from_bits));
+        doubles.extend((-1074..1024).step_by(31).map(|e| 2f64.powi(e)));
+        doubles.extend(sample(300).map(f64::from_bits));
         for v in doubles
             .into_iter()
             .filter(|v| v.is_finite() && *v != 0.0)

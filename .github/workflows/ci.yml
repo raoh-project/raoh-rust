@@ -25,6 +25,8 @@ jobs:
       # How much stack each level of the deepest values takes depends on the build, so they are
       # gone down in an optimized one too.
       - run: cargo test --release --all-features --test deep_values
+      # The wide random searches the fast tests leave out, where their time is not counted.
+      - run: cargo test --release --all-features --lib -- --ignored
       # As a crate that turns on none of raoh's features sees it, which raoh's own tests cannot:
       # its dev-dependencies turn on serde_json's arbitrary_precision and preserve_order.
       - name: default features

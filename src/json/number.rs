@@ -1,14 +1,16 @@
 use super::Json;
+use super::requires::{Distinct, one_of_twice};
 use super::steps::Steps;
 use super::string::StringDecoder;
 use super::text::{Integral, Source, read_integer};
 use super::{View, required};
 use crate::decoder::Decoder;
 use crate::error::DecodeError;
+use crate::internal::INTERNAL;
 use crate::issue::Issue;
 use crate::meta::MetaValue;
 use crate::path::Path;
-use crate::value::float::{Float, float_order, float_same};
+use crate::value::float::{Float, float_order};
 use crate::{codes, message_keys};
 use std::cmp::Ordering;
 use std::ops::RangeInclusive;
@@ -214,8 +216,19 @@ impl<T: Integer> IntDecoder<T> {
 
     /// Requires a value within `range`, both ends included: `out_of_range` with `min`, `max` and
     /// `actual`.
+    ///
+    /// # Panics
+    ///
+    /// When the start of `range` is above its end.
+    #[track_caller]
     pub fn range(mut self, range: RangeInclusive<T>) -> Self {
         let (min, max) = range.into_inner();
+        assert!(
+            min <= max,
+            "range requires ordered bounds: min {} is above max {}",
+            Into::<MetaValue>::into(min),
+            Into::<MetaValue>::into(max)
+        );
         self.steps.constraint(move |v| {
             (*v < min || max < *v).then(|| {
                 out_of_range(message_keys::OUT_OF_RANGE_RANGE)
@@ -257,14 +270,23 @@ impl<T: Integer> IntDecoder<T> {
     }
 
     /// Requires one of `allowed`: `not_allowed` with `allowed` in ascending order, and `actual`.
+    ///
+    /// # Panics
+    ///
+    /// When a value is in `allowed` twice.
+    #[track_caller]
     pub fn one_of(mut self, allowed: impl IntoIterator<Item = T>) -> Self {
-        let mut allowed: Vec<T> = allowed.into_iter().collect();
-        allowed.sort();
-        allowed.dedup();
+        let allowed = Distinct::new(
+            allowed.into_iter().collect(),
+            |v| v,
+            T::cmp,
+            |v| one_of_twice(Into::<MetaValue>::into(*v)),
+        );
+        let listed: MetaValue = allowed.iter().copied().collect::<Vec<T>>().into();
         self.steps.constraint(move |v| {
-            allowed.binary_search(v).is_err().then(|| {
+            allowed.get(v).is_none().then(|| {
                 Issue::new(codes::NOT_ALLOWED)
-                    .with_meta("allowed", allowed.clone())
+                    .with_meta("allowed", listed.clone())
                     .with_meta("actual", *v)
             })
         });
@@ -350,8 +372,8 @@ impl<F: Float> Decoder<Json> for FloatDecoder<F> {
 
     fn decode_at(&self, input: &Json, path: &Path<'_>) -> Result<F, DecodeError> {
         let found = match input.view() {
-            View::Number(n) => match F::from_number(&n) {
-                Some(v) if !v.infinite() => Ok(v),
+            View::Number(n) => match F::from_number(&n, INTERNAL) {
+                Some(v) if !v.infinite(INTERNAL) => Ok(v),
                 _ => Err(numeric_range(path, F::EXPECTED)),
             },
             view if view.is_null_or_missing() => Err(required(path)),
@@ -412,8 +434,20 @@ impl<F: Float> FloatDecoder<F> {
 
     /// Requires a value within `range`, both ends included: `out_of_range` with `min`, `max` and
     /// `actual`.
+    ///
+    /// # Panics
+    ///
+    /// When the start of `range` is above its end in the float order: -0 is below +0, and NaN
+    /// above everything, so a range may end at NaN but start there only if it ends there too.
+    #[track_caller]
     pub fn range(mut self, range: RangeInclusive<F>) -> Self {
         let (min, max) = range.into_inner();
+        assert!(
+            float_order(min, max).is_le(),
+            "range requires ordered bounds: min {} is above max {}",
+            Into::<MetaValue>::into(min),
+            Into::<MetaValue>::into(max)
+        );
         self.steps.constraint(move |v| {
             (!(float_order(*v, min).is_ge() && float_order(*v, max).is_le())).then(|| {
                 out_of_range(message_keys::OUT_OF_RANGE_RANGE)
@@ -467,14 +501,24 @@ impl<F: Float> FloatDecoder<F> {
 
     /// Requires one of `allowed`, compared as the value model compares floats (+0 and -0 differ,
     /// and NaN is NaN): `not_allowed` with `allowed` in the float order, and `actual`.
+    ///
+    /// # Panics
+    ///
+    /// When a value is in `allowed` twice, compared the same way: two NaNs are one value given
+    /// twice, while -0 and +0 are two values.
+    #[track_caller]
     pub fn one_of(mut self, allowed: impl IntoIterator<Item = F>) -> Self {
-        let mut allowed: Vec<F> = allowed.into_iter().collect();
-        allowed.sort_by(|a, b| float_order(*a, *b));
-        allowed.dedup_by(|a, b| float_same(*a, *b));
+        let allowed = Distinct::new(
+            allowed.into_iter().collect(),
+            |v| v,
+            |a: &F, b: &F| float_order(*a, *b),
+            |v| one_of_twice(Into::<MetaValue>::into(*v)),
+        );
+        let listed: MetaValue = allowed.iter().copied().collect::<Vec<F>>().into();
         self.steps.constraint(move |v| {
-            (!allowed.iter().any(|a| float_same(*a, *v))).then(|| {
+            allowed.get(v).is_none().then(|| {
                 Issue::new(codes::NOT_ALLOWED)
-                    .with_meta("allowed", allowed.clone())
+                    .with_meta("allowed", listed.clone())
                     .with_meta("actual", *v)
             })
         });

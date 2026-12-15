@@ -13,8 +13,11 @@ use std::hash::{BuildHasher, RandomState};
 /// How deeply a node nests.
 const NODE: usize = 128;
 
-/// How deeply the metadata of these tests nests.
-const META: usize = 256;
+/// How deeply the metadata of these tests nests: past the deepest node, which no bound stops, and
+/// at a depth that ends the kinds [`metas`] takes in turn, three of them, on the kind 40 levels
+/// ends on, since `Debug` is compared with that. No deeper: writing metadata that holds issues
+/// takes time in the square of its depth, as the message of each level holds the one below it.
+const META: usize = 130;
 
 fn on_a_stack_of(kib: usize, test: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
@@ -419,13 +422,16 @@ fn list_checks_report_deep_elements_as_any_others() {
 #[test]
 fn debug_writes_32_levels_and_dots_below_them() {
     let both = |value: &dyn std::fmt::Debug| (format!("{value:?}"), format!("{value:#?}"));
+    // Writing pretty goes through one more adapter for each level, so each value is written once.
     for (deepest, shallower) in nodes(NODE).iter().zip(&nodes(40)) {
-        assert_eq!(both(deepest), both(shallower));
-        assert!(both(deepest).0.contains(".."));
+        let written = both(deepest);
+        assert!(written.0.contains(".."));
+        assert_eq!(written, both(shallower));
     }
     for (deepest, shallower) in metas(META, 0).iter().zip(&metas(40, 0)) {
-        assert_eq!(both(deepest), both(shallower));
-        assert!(both(deepest).0.contains(".."));
+        let written = both(deepest);
+        assert!(written.0.contains(".."));
+        assert_eq!(written, both(shallower));
     }
     let arrays = |levels| (0..levels).fold(Node::Null, |inner, _| array(vec![inner]));
     assert!(!format!("{:?}", arrays(32)).contains(".."));

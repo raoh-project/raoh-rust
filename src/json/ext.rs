@@ -193,11 +193,20 @@ where
     /// Requires every one of `elements` to occur, by [`Same`]: `missing_elements` with
     /// `expected`, the elements as given, and `missing`, in the order given, each given element
     /// that does not occur, as many times as it was given.
+    ///
+    /// # Panics
+    ///
+    /// When `elements` is empty. An element given twice is not refused.
+    #[track_caller]
     pub fn contains_all(mut self, elements: impl IntoIterator<Item = D::Output>) -> Self
     where
         D::Output: Same + Clone + Into<MetaValue> + Send + Sync,
     {
         let wanted: Vec<D::Output> = elements.into_iter().collect();
+        assert!(
+            !wanted.is_empty(),
+            "contains_all requires nonempty elements: none is given"
+        );
         let expected: Vec<MetaValue> = wanted.iter().cloned().map(Into::into).collect();
         self.steps.constraint(move |items| {
             let present: HashSet<ByValue<&D::Output>> = items.iter().map(ByValue).collect();

@@ -5,6 +5,7 @@
 //! read once and by that grammar alone. Years run from -999999999 to 999999999, beyond what the
 //! usual date crates hold, so the types are this crate's own.
 
+use crate::internal::{INTERNAL, Internal};
 use notation199x::{
     TemporalDate, TemporalTime, read_date, read_date_time, read_instant, read_offset_date_time,
     read_time,
@@ -233,11 +234,11 @@ pub trait Chronological:
 
     /// The value the text names, if it is one of this type.
     #[doc(hidden)]
-    fn read(text: &str) -> Option<Self>;
+    fn read(text: &str, _: Internal) -> Option<Self>;
 
     /// The message key of text that is not one.
     #[doc(hidden)]
-    const KEY: &'static str;
+    fn key(_: Internal) -> &'static str;
 }
 
 mod sealed {
@@ -256,11 +257,13 @@ macro_rules! chronological_by_ord {
                 self.cmp(other)
             }
 
-            fn read(text: &str) -> Option<Self> {
+            fn read(text: &str, _: Internal) -> Option<Self> {
                 $read(text).ok()
             }
 
-            const KEY: &'static str = $key;
+            fn key(_: Internal) -> &'static str {
+                $key
+            }
         }
     };
 }
@@ -287,7 +290,7 @@ impl Chronological for OffsetDateTime {
         OffsetDateTime::chronological_cmp(self, other)
     }
 
-    fn read(text: &str) -> Option<Self> {
+    fn read(text: &str, _: Internal) -> Option<Self> {
         let read = read_offset_date_time(text).ok()?;
         Some(OffsetDateTime {
             date_time: DateTime {
@@ -298,7 +301,9 @@ impl Chronological for OffsetDateTime {
         })
     }
 
-    const KEY: &'static str = "invalid_format.offset_date_time";
+    fn key(_: Internal) -> &'static str {
+        "invalid_format.offset_date_time"
+    }
 }
 
 // The fields notation-199x gives are of text it admitted, within the ranges the types hold.
@@ -328,7 +333,7 @@ macro_rules! from_str {
             type Err = ParseTemporalError;
 
             fn from_str(s: &str) -> Result<Self, Self::Err> {
-                <$t as Chronological>::read(s).ok_or(ParseTemporalError($what))
+                <$t as Chronological>::read(s, INTERNAL).ok_or(ParseTemporalError($what))
             }
         }
     };
@@ -473,7 +478,7 @@ mod tests {
     use super::*;
 
     fn written<T: Chronological + fmt::Display>(text: &str) -> String {
-        T::read(text)
+        T::read(text, INTERNAL)
             .unwrap_or_else(|| panic!("{text} is not read"))
             .to_string()
     }

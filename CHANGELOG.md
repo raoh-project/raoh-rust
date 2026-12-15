@@ -4,6 +4,31 @@
 
 ### Changed
 
+- Building a decoder checks every condition the Raoh Specification's catalogue puts on its
+  arguments, and panics when one is broken: `range` whose start is above its end, `between`
+  whose `from` is after its `to`, `one_of` given a value twice, and `contains_all` given no
+  element. Before, such a decoder was built: `range(5..=1)` and a reversed `between` refused
+  every value without saying why, `contains_all([])` took every list, and `one_of([1, 1, 2])`
+  dropped the repeat without a word. Bounds are compared as the operation compares values:
+  floats in the float order, where -0 is below +0 and NaN above everything, so a range may end
+  at NaN; decimals by number, so `1.00..=1.0` is in order; offset date-times by instant alone.
+  Values of `one_of` are compared by sameness, so -0 and +0 are two values and every NaN one.
+  `contains_all` may still be given an element twice. A decoder that was built before and does
+  not break one of these is unchanged.
+- The values and names a form is given when it is built are kept sorted, checked to be distinct
+  in one pass, and looked up by binary search, through one type, so that the sort, the check and
+  the lookup always compare alike. `FloatDecoder::one_of` went over every allowed value for each
+  value it decoded, `enum_of` over every name, and `discriminate` and `discriminate_by` of a
+  `Vec` over every variant; building `enum_of`, `discriminate`, `discriminate_by` and an
+  `ObjectEncoder` compared each name with every one before it. A list of n elements against n
+  allowed values, names or tags took time in n squared, and so did building any of them from n.
+- The methods of a public trait that are raoh's own, hidden from the documentation, take an
+  argument that only raoh can make, so code outside the crate can no longer call them: those of
+  `Variants`, `FieldSet`, `Alternatives`, `Float` and `Chronological`. A sealed trait stopped
+  other crates implementing it, but not calling its methods through a bound such as
+  `V: Variants`, and `decode_variant` on a tuple of variants panicked for a place it does not
+  have. `Chronological::KEY` became such a method too. None of these was documented; the
+  documented methods of `Integer` stay as they are.
 - A `Node` nests arrays and objects at most 128 deep, as deeply as `from_str` reads them, and
   `Node::depth` says how deep one is. A program could build one as deeply as it liked, and
   dropping, cloning, comparing, formatting or decoding it went a call deeper on the thread's

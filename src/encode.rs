@@ -18,6 +18,7 @@
 //! ```
 
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Writes a `T` as JSON.
@@ -67,18 +68,23 @@ type Write<T> = Arc<dyn Fn(&T) -> Value + Send + Sync>;
 pub fn object<T>() -> ObjectEncoder<T> {
     ObjectEncoder {
         properties: Vec::new(),
+        members: HashSet::new(),
     }
 }
 
 /// The encoder [`object`] returns.
 pub struct ObjectEncoder<T> {
     properties: Vec<(String, Write<T>)>,
+    /// The members the properties write, to refuse one written twice without going over every
+    /// property.
+    members: HashSet<String>,
 }
 
 impl<T> Clone for ObjectEncoder<T> {
     fn clone(&self) -> Self {
         Self {
             properties: self.properties.clone(),
+            members: self.members.clone(),
         }
     }
 }
@@ -95,10 +101,11 @@ impl<T> std::fmt::Debug for ObjectEncoder<T> {
 }
 
 impl<T> ObjectEncoder<T> {
+    #[track_caller]
     fn with(mut self, name: impl Into<String>, write: Write<T>) -> Self {
         let name = name.into();
         assert!(
-            self.properties.iter().all(|(written, _)| *written != name),
+            self.members.insert(name.clone()),
             "two properties write the member '{name}'"
         );
         self.properties.push((name, write));
@@ -111,6 +118,7 @@ impl<T> ObjectEncoder<T> {
     /// # Panics
     ///
     /// When a property already writes the member `name`.
+    #[track_caller]
     pub fn property<P, G, E>(self, name: impl Into<String>, getter: G, encoder: E) -> Self
     where
         G: Fn(&T) -> P + Send + Sync + 'static,
@@ -125,6 +133,7 @@ impl<T> ObjectEncoder<T> {
     /// # Panics
     ///
     /// When a property already writes the member `name`.
+    #[track_caller]
     pub fn property_with_default<P, G, E>(
         self,
         name: impl Into<String>,

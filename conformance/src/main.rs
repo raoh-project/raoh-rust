@@ -5,6 +5,7 @@
 mod bind;
 mod fixtures;
 mod json;
+mod requirements;
 mod value;
 
 use bind::{Binder, Catalog};
@@ -130,30 +131,39 @@ fn read_json(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The features the catalogue has: its constructors, fields, operations on each kind of receiver,
-/// encoders, properties and fixtures, with the `.message` facet of each form that takes one.
-fn catalogue_features(operations: &Value, fixtures: &Value) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let takes_message = |args: &Value| {
-        args.as_array()
-            .is_some_and(|args| args.iter().any(|a| a["kind"] == "message"))
-    };
-    if let Some(constructors) = operations["constructors"].as_object() {
-        for (name, c) in constructors {
-            out.insert(format!("decoder.{name}"));
-            if takes_message(&c["args"]) {
-                out.insert(format!("decoder.{name}.message"));
-            }
-        }
-    }
+/// A form of the catalogue: a constructor, field kind, encoder or property kind, or an operation
+/// on one of its receivers.
+struct Form<'a> {
+    /// Its feature ID, as `decoder-language.md` writes it.
+    feature: String,
+    /// The receiver as the catalogue writes it, type arguments and all, such as `list<E>`; none
+    /// for a form that is not an operation.
+    receiver: Option<String>,
+    entry: &'a Value,
+}
+
+/// Every form of the catalogue with its feature ID: each constructor, field kind, encoder and
+/// property kind, and each operation once for each receiver it has.
+///
+/// A feature ID names one form, so two forms that have the same one are an error: the ID of an
+/// operation keeps only the kind of its receiver, so `list<E>` and `list<string>` would both be
+/// `operation.list.<name>`, and every set of features or conditions built from them would take
+/// the two for one without a word.
+fn forms(operations: &Value) -> Result<Vec<Form<'_>>, String> {
+    let mut out = Vec::new();
     for (section, prefix) in [
+        ("constructors", "decoder"),
         ("fields", "field"),
         ("encoders", "encoder"),
         ("properties", "property"),
     ] {
         if let Some(entries) = operations[section].as_object() {
-            for name in entries.keys() {
-                out.insert(format!("{prefix}.{name}"));
+            for (name, entry) in entries {
+                out.push(Form {
+                    feature: format!("{prefix}.{name}"),
+                    receiver: None,
+                    entry,
+                });
             }
         }
     }
@@ -165,18 +175,45 @@ fn catalogue_features(operations: &Value, fixtures: &Value) -> BTreeSet<String> 
                 "*" => "any",
                 kind => kind,
             };
-            out.insert(format!("operation.{kind}.{name}"));
-            if takes_message(&o["args"]) {
-                out.insert(format!("operation.{kind}.{name}.message"));
-            }
+            out.push(Form {
+                feature: format!("operation.{kind}.{name}"),
+                receiver: Some(receiver.to_owned()),
+                entry: o,
+            });
         }
+    }
+    let mut seen = BTreeSet::new();
+    for Form { feature, .. } in &out {
+        if !seen.insert(feature.as_str()) {
+            return Err(format!(
+                "two forms of the catalogue have the feature ID {feature}"
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The features the catalogue has: its constructors, fields, operations on each kind of receiver,
+/// encoders, properties and fixtures, with the `.message` facet of each form that takes one.
+fn catalogue_features(operations: &Value, fixtures: &Value) -> Result<BTreeSet<String>, String> {
+    let mut out = BTreeSet::new();
+    for Form { feature, entry, .. } in forms(operations)? {
+        // Only constructors and operations have a message facet.
+        let facets = feature.starts_with("decoder.") || feature.starts_with("operation.");
+        let takes_message = entry["args"]
+            .as_array()
+            .is_some_and(|args| args.iter().any(|a| a["kind"] == "message"));
+        if facets && takes_message {
+            out.insert(format!("{feature}.message"));
+        }
+        out.insert(feature);
     }
     if let Some(fixtures) = fixtures.as_object() {
         for name in fixtures.keys() {
             out.insert(format!("fixture.{name}"));
         }
     }
-    out
+    Ok(out)
 }
 
 fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -245,13 +282,14 @@ fn run(args: Args) -> Result<(), String> {
     let fixtures = read_json(&args.spec.join("catalog/fixtures.json"))?;
     let catalog = Catalog::read(&operations)?;
     let binds = binds();
-    let bound: BTreeSet<String> = catalogue_features(&operations, &fixtures)
+    let bound: BTreeSet<String> = catalogue_features(&operations, &fixtures)?
         .into_iter()
         .filter(|f| binds.contains(f))
         .collect();
 
     // The runner's panics are reported as errors in the result, not on the terminal.
     std::panic::set_hook(Box::new(|_| {}));
+    requirements::verify(&operations)?;
     let mut results = Map::new();
     for profile in ["core", "encode"] {
         let dir = args.spec.join("suite").join(profile);

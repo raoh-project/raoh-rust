@@ -1,13 +1,21 @@
-error[E0277]: the trait bound `Anything: combinator::one_of::sealed::Sealed<raoh::json::prelude::Value>` is not satisfied
- --> tests/ui/alternatives_is_sealed.rs:7:30
+error[E0046]: not all trait items implemented, missing: `first_success`
+ --> tests/ui/alternatives_is_sealed.rs:6:1
   |
-7 | impl Alternatives<Value> for Anything {
+6 | impl Alternatives<Value> for Anything {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `first_success` in implementation
+  |
+  = help: implement the missing item: `fn first_success(&self, _: &raoh::json::prelude::Value, _: &raoh::Path<'_>, _: raoh::internal::Internal) -> Result<<Self as Alternatives<raoh::json::prelude::Value>>::Output, DecodeError> { todo!() }`
+
+error[E0277]: the trait bound `Anything: combinator::one_of::sealed::Sealed<raoh::json::prelude::Value>` is not satisfied
+ --> tests/ui/alternatives_is_sealed.rs:6:30
+  |
+6 | impl Alternatives<Value> for Anything {
   |                              ^^^^^^^^ unsatisfied trait bound
   |
 help: the trait `combinator::one_of::sealed::Sealed<raoh::json::prelude::Value>` is not implemented for `Anything`
- --> tests/ui/alternatives_is_sealed.rs:5:1
+ --> tests/ui/alternatives_is_sealed.rs:4:1
   |
-5 | struct Anything;
+4 | struct Anything;
   | ^^^^^^^^^^^^^^^
   = help: the following other types implement trait `combinator::one_of::sealed::Sealed<I>`:
             (A, B)

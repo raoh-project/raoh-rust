@@ -131,7 +131,7 @@ macro_rules! same_float {
             }
 
             fn same_hash<H: Hasher>(&self, state: &mut H) {
-                self.canonical_bits().hash(state);
+                self.canonical_bits(crate::internal::INTERNAL).hash(state);
             }
         })*
     };

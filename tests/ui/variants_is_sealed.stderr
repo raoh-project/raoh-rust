@@ -1,13 +1,22 @@
-error[E0277]: the trait bound `Anything: json::choice::sealed::Sealed` is not satisfied
- --> tests/ui/variants_is_sealed.rs:7:19
+error[E0046]: not all trait items implemented, missing: `tags`, `decode_variant`
+ --> tests/ui/variants_is_sealed.rs:6:1
   |
-7 | impl Variants for Anything {
+6 | impl Variants for Anything {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `tags`, `decode_variant` in implementation
+  |
+  = help: implement the missing item: `fn tags(&self, _: raoh::internal::Internal) -> Vec<&str> { todo!() }`
+  = help: implement the missing item: `fn decode_variant(&self, _: usize, _: &(dyn Input + 'static), _: &raoh::Path<'_>, _: raoh::internal::Internal) -> Result<<Self as Variants>::Output, DecodeError> { todo!() }`
+
+error[E0277]: the trait bound `Anything: json::choice::sealed::Sealed` is not satisfied
+ --> tests/ui/variants_is_sealed.rs:6:19
+  |
+6 | impl Variants for Anything {
   |                   ^^^^^^^^ unsatisfied trait bound
   |
 help: the trait `json::choice::sealed::Sealed` is not implemented for `Anything`
- --> tests/ui/variants_is_sealed.rs:5:1
+ --> tests/ui/variants_is_sealed.rs:4:1
   |
-5 | struct Anything;
+4 | struct Anything;
   | ^^^^^^^^^^^^^^^
   = help: the following other types implement trait `json::choice::sealed::Sealed`:
             (Variant<A>, Variant<B>)
