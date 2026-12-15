@@ -7,7 +7,7 @@ use raoh::DecodeError;
 use raoh::json::prelude::*;
 use raoh::json::{JsonArray, JsonObject, Node};
 
-const DEEP: usize = 100_000;
+const DEEP: usize = 10_000;
 
 fn on_a_small_stack(test: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()

@@ -8,61 +8,80 @@
 
 use super::{JsonArray, JsonObject, Node};
 use std::fmt;
+use std::iter::Zip;
 use std::mem;
-use std::vec;
+use std::slice;
 
-/// Elements or members of a container being dropped that are still to be dropped.
-enum Children {
-    Elements(vec::IntoIter<Node>),
-    Members(vec::IntoIter<(String, Node)>),
+/// The elements or members of a container being dropped, taken out of it, and the position of
+/// the next one to look at.
+enum Level {
+    Elements(Vec<Node>, usize),
+    Members(Vec<(String, Node)>, usize),
 }
 
-impl Children {
+impl Level {
     /// The children of `node`, taken out of it so that dropping it drops no child, if it has any.
     fn take(node: &mut Node) -> Option<Self> {
         match node {
             Node::Array(array) if !array.0.is_empty() => {
-                Some(Self::Elements(mem::take(&mut array.0).into_iter()))
+                Some(Self::Elements(mem::take(&mut array.0), 0))
             }
             Node::Object(object) if !object.members.is_empty() => {
-                Some(Self::Members(mem::take(&mut object.members).into_iter()))
+                Some(Self::Members(mem::take(&mut object.members), 0))
             }
             _ => None,
         }
     }
 
-    fn next(&mut self) -> Option<Node> {
+    /// The children of the next container on this level that has any, taken out of it. What is
+    /// not a container is passed over where it is, and dropped with the level's vector.
+    fn next_below(&mut self) -> Option<Self> {
         match self {
-            Self::Elements(elements) => elements.next(),
-            Self::Members(members) => members.next().map(|(_, value)| value),
+            Self::Elements(elements, at) => {
+                let found = elements[*at..].iter().position(has_children)?;
+                *at += found + 1;
+                Self::take(&mut elements[*at - 1])
+            }
+            Self::Members(members, at) => {
+                let found = members[*at..].iter().position(|(_, n)| has_children(n))?;
+                *at += found + 1;
+                Self::take(&mut members[*at - 1].1)
+            }
         }
     }
 
-    fn is_empty(&self) -> bool {
+    fn is_done(&self) -> bool {
         match self {
-            Self::Elements(elements) => elements.len() == 0,
-            Self::Members(members) => members.len() == 0,
+            Self::Elements(elements, at) => *at == elements.len(),
+            Self::Members(members, at) => *at == members.len(),
         }
     }
 }
 
-/// Drops `children` and everything below them, a level at a time. A container is emptied before
-/// it is dropped, and the rest of the level it was in waits on `waiting` only while there is a
-/// rest: a chain with one container on each level waits on nothing.
-fn drop_all(mut children: Children) {
+fn has_children(node: &Node) -> bool {
+    match node {
+        Node::Array(array) => !array.0.is_empty(),
+        Node::Object(object) => !object.members.is_empty(),
+        _ => false,
+    }
+}
+
+/// Drops `level` and everything below it. Each container is emptied before it is dropped, and a
+/// level is dropped only once every container on it is empty, so dropping its vector goes no
+/// deeper. A level waits on `waiting` while one below it is dropped only if it has a rest: a chain
+/// with one container on each level, last on its level, waits on nothing.
+fn drop_all(mut level: Level) {
     let mut waiting = Vec::new();
     loop {
-        match children.next() {
-            Some(mut node) => {
-                if let Some(below) = Children::take(&mut node) {
-                    if !children.is_empty() {
-                        waiting.push(children);
-                    }
-                    children = below;
+        match level.next_below() {
+            Some(below) => {
+                let above = mem::replace(&mut level, below);
+                if !above.is_done() {
+                    waiting.push(above);
                 }
             }
             None => match waiting.pop() {
-                Some(rest) => children = rest,
+                Some(rest) => level = rest,
                 None => return,
             },
         }
@@ -72,7 +91,7 @@ fn drop_all(mut children: Children) {
 impl Drop for JsonArray {
     fn drop(&mut self) {
         if !self.0.is_empty() {
-            drop_all(Children::Elements(mem::take(&mut self.0).into_iter()));
+            drop_all(Level::Elements(mem::take(&mut self.0), 0));
         }
     }
 }
@@ -80,13 +99,10 @@ impl Drop for JsonArray {
 impl Drop for JsonObject {
     fn drop(&mut self) {
         if !self.members.is_empty() {
-            drop_all(Children::Members(mem::take(&mut self.members).into_iter()));
+            drop_all(Level::Members(mem::take(&mut self.members), 0));
         }
     }
 }
-
-/// A container in a copy, waiting to be filled from the container it copies.
-type Unfilled<'a, 'b> = (&'a Node, &'b mut Node);
 
 /// A copy of `node` as far as it is not a container; a container is left `Null`, to be filled
 /// from `node` later.
@@ -99,92 +115,180 @@ fn copy_or_hold(node: &Node) -> Node {
     }
 }
 
-fn is_container(node: &Node) -> bool {
-    matches!(node, Node::Array(_) | Node::Object(_))
+/// A copy of `node` as [`copy_or_hold`] makes one, counting in `held` each container left `Null`.
+fn copy_counting(node: &Node, held: &mut usize) -> Node {
+    *held += usize::from(matches!(node, Node::Array(_) | Node::Object(_)));
+    copy_or_hold(node)
 }
 
 impl JsonArray {
-    /// A copy of this array's own level: what is not a container is copied, and each container
-    /// is held for `unfilled`.
-    fn copy_level(&self) -> Self {
-        Self(self.0.iter().map(copy_or_hold).collect())
-    }
-
-    fn containers<'a, 'b>(&'a self, copy: &'b mut Self, unfilled: &mut Vec<Unfilled<'a, 'b>>) {
-        unfilled.extend(
-            self.0
-                .iter()
-                .zip(copy.0.iter_mut())
-                .filter(|(source, _)| is_container(source)),
-        );
+    /// A copy of this array's own level, in which what is not a container is copied and each
+    /// container is left `Null`, and how many containers it left.
+    fn copy_level(&self) -> (Self, usize) {
+        let mut held = 0;
+        let copy = self.0.iter().map(|n| copy_counting(n, &mut held)).collect();
+        (Self(copy), held)
     }
 }
 
 impl JsonObject {
     /// A copy of this object's own level, as [`JsonArray::copy_level`] makes one, with the same
     /// names in the same order.
-    fn copy_level(&self) -> Self {
-        Self {
-            members: self
-                .members
-                .iter()
-                .map(|(name, value)| (name.clone(), copy_or_hold(value)))
-                .collect(),
+    fn copy_level(&self) -> (Self, usize) {
+        let mut held = 0;
+        let members = self
+            .members
+            .iter()
+            .map(|(name, value)| (name.clone(), copy_counting(value, &mut held)))
+            .collect();
+        let copy = Self {
+            members,
             by_name: self.by_name.clone(),
-        }
-    }
-
-    fn containers<'a, 'b>(&'a self, copy: &'b mut Self, unfilled: &mut Vec<Unfilled<'a, 'b>>) {
-        unfilled.extend(
-            self.members
-                .iter()
-                .zip(copy.members.iter_mut())
-                .map(|((_, source), (_, copy))| (source, copy))
-                .filter(|(source, _)| is_container(source)),
-        );
+        };
+        (copy, held)
     }
 }
 
-/// Fills each container in `unfilled` with a copy of the one it was held for, a level at a time.
-fn fill(mut unfilled: Vec<Unfilled<'_, '_>>) {
-    while let Some((source, copy)) = unfilled.pop() {
-        match source {
-            Node::Array(array) => {
-                *copy = Node::Array(array.copy_level());
+type Member = (String, Node);
+
+/// The children of a container and of its copy, side by side, from the next one to fill on, and
+/// how many containers among them are still to be filled.
+struct Pairs<'a, 'b> {
+    children: Children<'a, 'b>,
+    held: usize,
+}
+
+enum Children<'a, 'b> {
+    Elements(Zip<slice::Iter<'a, Node>, slice::IterMut<'b, Node>>),
+    Members(Zip<slice::Iter<'a, Member>, slice::IterMut<'b, Member>>),
+}
+
+impl<'a, 'b> Pairs<'a, 'b> {
+    fn of_array(source: &'a JsonArray, copy: &'b mut JsonArray, held: usize) -> Self {
+        let children = Children::Elements(source.0.iter().zip(copy.0.iter_mut()));
+        Self { children, held }
+    }
+
+    fn of_object(source: &'a JsonObject, copy: &'b mut JsonObject, held: usize) -> Self {
+        let children = Children::Members(source.members.iter().zip(copy.members.iter_mut()));
+        Self { children, held }
+    }
+
+    /// The next container to fill and the `Null` it left in the copy, passing over what is
+    /// copied already. A level with no container left is not looked at further.
+    fn next(&mut self) -> Option<(&'a Node, &'b mut Node)> {
+        if self.held == 0 {
+            return None;
+        }
+        let is_container =
+            |(source, _): &(&Node, &mut Node)| matches!(source, Node::Array(_) | Node::Object(_));
+        let next = match &mut self.children {
+            Children::Elements(pairs) => pairs.find(is_container),
+            Children::Members(pairs) => pairs
+                .map(|((_, source), (_, copy))| (source, copy))
+                .find(is_container),
+        };
+        self.held -= 1;
+        next
+    }
+
+    fn is_done(&self) -> bool {
+        self.held == 0
+    }
+}
+
+/// Fills each container `pairs` left `Null` with a copy of the one it was held for, and so on
+/// below it. A level waits on `waiting` while one below it is filled only if it has a container
+/// still to fill, as in [`drop_all`].
+fn fill(mut pairs: Pairs<'_, '_>) {
+    let mut waiting = Vec::new();
+    loop {
+        let below = match pairs.next() {
+            Some((Node::Array(source), copy)) => {
+                let (level, held) = source.copy_level();
+                *copy = Node::Array(level);
                 let Node::Array(copy) = copy else {
                     unreachable!()
                 };
-                array.containers(copy, &mut unfilled);
+                Pairs::of_array(source, copy, held)
             }
-            Node::Object(object) => {
-                *copy = Node::Object(object.copy_level());
+            Some((Node::Object(source), copy)) => {
+                let (level, held) = source.copy_level();
+                *copy = Node::Object(level);
                 let Node::Object(copy) = copy else {
                     unreachable!()
                 };
-                object.containers(copy, &mut unfilled);
+                Pairs::of_object(source, copy, held)
             }
-            _ => unreachable!("only containers are held"),
+            Some(_) => unreachable!("only containers are filled"),
+            None => match waiting.pop() {
+                Some(rest) => {
+                    pairs = rest;
+                    continue;
+                }
+                None => return,
+            },
+        };
+        let above = mem::replace(&mut pairs, below);
+        if !above.is_done() {
+            waiting.push(above);
         }
+    }
+}
+
+/// How many levels of a container being cloned are cloned by calls that go one deeper for each
+/// level, before what is below them is left to [`fill`]. Such a call copies a level in one pass,
+/// where `fill` copies it and then goes over it again for its containers, so most nodes, which are
+/// shallower, are cloned as fast as the derived `Clone` cloned them. The stack this takes is
+/// bounded by this, not by the depth of the node.
+const RECURSED: usize = 64;
+
+fn clone_node(node: &Node, levels: usize) -> Node {
+    match node {
+        Node::Array(array) => Node::Array(clone_array(array, levels)),
+        Node::Object(object) => Node::Object(clone_object(object, levels)),
+        other => copy_or_hold(other),
+    }
+}
+
+fn clone_array(array: &JsonArray, levels: usize) -> JsonArray {
+    if levels == 0 {
+        let (mut copy, held) = array.copy_level();
+        if held > 0 {
+            fill(Pairs::of_array(array, &mut copy, held));
+        }
+        return copy;
+    }
+    JsonArray(array.0.iter().map(|n| clone_node(n, levels - 1)).collect())
+}
+
+fn clone_object(object: &JsonObject, levels: usize) -> JsonObject {
+    if levels == 0 {
+        let (mut copy, held) = object.copy_level();
+        if held > 0 {
+            fill(Pairs::of_object(object, &mut copy, held));
+        }
+        return copy;
+    }
+    JsonObject {
+        members: object
+            .members
+            .iter()
+            .map(|(name, n)| (name.clone(), clone_node(n, levels - 1)))
+            .collect(),
+        by_name: object.by_name.clone(),
     }
 }
 
 impl Clone for JsonArray {
     fn clone(&self) -> Self {
-        let mut copy = self.copy_level();
-        let mut unfilled = Vec::new();
-        self.containers(&mut copy, &mut unfilled);
-        fill(unfilled);
-        copy
+        clone_array(self, RECURSED)
     }
 }
 
 impl Clone for JsonObject {
     fn clone(&self) -> Self {
-        let mut copy = self.copy_level();
-        let mut unfilled = Vec::new();
-        self.containers(&mut copy, &mut unfilled);
-        fill(unfilled);
-        copy
+        clone_object(self, RECURSED)
     }
 }
 
