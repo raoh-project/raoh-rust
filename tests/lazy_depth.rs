@@ -110,7 +110,7 @@ impl Members for Watched {
         self.members.len()
     }
 
-    fn get(&self, name: &str) -> Option<&Json> {
+    fn member(&self, name: &str) -> Option<&Json> {
         let (_, value) = self.members.iter().find(|(n, _)| *n == name)?;
         Some(value)
     }
@@ -208,7 +208,7 @@ impl Elements for Endless {
         1
     }
 
-    fn get(&self, index: usize) -> Option<&Json> {
+    fn element(&self, index: usize) -> Option<&Json> {
         (index == 0).then_some(self as &Json)
     }
 }

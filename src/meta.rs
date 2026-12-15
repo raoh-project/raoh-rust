@@ -2,9 +2,11 @@
 
 use crate::issue::Issues;
 use crate::message::MessageResolver;
+use crate::shown::shown;
 use crate::value::float::{float_message, float_same};
 use crate::{Date, DateTime, Decimal, Instant, OffsetDateTime, Time, Uri, Uuid};
-use serde_json::{Map, Value};
+use serde::{Serialize, Serializer};
+use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -18,7 +20,7 @@ use std::hash::{Hash, Hasher};
 /// `1.50` are different decimals.
 ///
 /// [`Display`](fmt::Display) writes the message form a message template fills a placeholder with.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum MetaValue {
     /// A boolean.
@@ -87,26 +89,70 @@ impl MetaValue {
     /// Numbers that JSON writes exactly are numbers; a float that is not finite is the text
     /// `NaN`, `Infinity` or `-Infinity`, and a decimal is its text, so that no digit or scale is
     /// lost. Temporal values, UUIDs and URIs are their text.
+    ///
+    /// A `serde_json::Value` goes one call deeper for each level when it is dropped or written,
+    /// so a value nested deeper than the stack holds is better written straight to text, with
+    /// `serde_json::to_string` of the issues that hold it.
     pub fn to_json_with(&self, resolver: &(impl MessageResolver + ?Sized)) -> Value {
-        match self {
-            MetaValue::Bool(b) => Value::Bool(*b),
-            MetaValue::Int(n) => Value::from(*n),
-            MetaValue::UInt(n) => Value::from(*n),
-            MetaValue::Float32(v) => float_json(f64::from(*v), || float_message(*v)),
-            MetaValue::Float64(v) => float_json(*v, || float_message(*v)),
-            MetaValue::List(items) => {
-                Value::Array(items.iter().map(|v| v.to_json_with(resolver)).collect())
+        to_json(&JsonOf(self, resolver))
+    }
+}
+
+/// `value` as JSON. Nothing Raoh writes as JSON has a key that is not a string, the one thing
+/// `serde_json` refuses.
+pub(crate) fn to_json(value: &impl Serialize) -> Value {
+    serde_json::to_value(value).expect("Raoh writes only string keys")
+}
+
+/// A value of Raoh's written as JSON, with the messages of any issues in it written by the
+/// resolver: what `to_json_with` gives, and what `Serialize` writes with English messages.
+pub(crate) struct JsonOf<'a, T: ?Sized, R: ?Sized>(pub &'a T, pub &'a R);
+
+impl<R: MessageResolver + ?Sized> Serialize for JsonOf<'_, MetaValue, R> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let JsonOf(value, resolver) = *self;
+        match value {
+            MetaValue::Bool(b) => serializer.serialize_bool(*b),
+            MetaValue::Int(n) => serializer.serialize_i64(*n),
+            MetaValue::UInt(n) => serializer.serialize_u64(*n),
+            MetaValue::Float32(v) => {
+                float_json(f64::from(*v), || float_message(*v)).serialize(serializer)
             }
-            MetaValue::Record(fields) => Value::Object(
-                fields
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.to_json_with(resolver)))
-                    .collect::<Map<String, Value>>(),
-            ),
-            MetaValue::Issues(issues) => issues.to_json_with(resolver),
-            other => Value::String(other.to_string()),
+            MetaValue::Float64(v) => float_json(*v, || float_message(*v)).serialize(serializer),
+            MetaValue::List(items) => {
+                serializer.collect_seq(items.iter().map(|v| JsonOf(v, resolver)))
+            }
+            MetaValue::Record(fields) => JsonOf(fields, resolver).serialize(serializer),
+            MetaValue::Issues(issues) => JsonOf(issues, resolver).serialize(serializer),
+            other => serializer.collect_str(other),
         }
     }
+}
+
+/// Named values as a JSON object, as a record and an issue's metadata are written.
+impl<R: MessageResolver + ?Sized> Serialize for JsonOf<'_, BTreeMap<String, MetaValue>, R> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let JsonOf(fields, resolver) = *self;
+        serializer.collect_map(fields.iter().map(|(k, v)| (k, JsonOf(v, resolver))))
+    }
+}
+
+/// `items` between `open` and `close`, each written by `write`, separated by `, `.
+fn joined<T>(
+    f: &mut fmt::Formatter<'_>,
+    open: &str,
+    items: impl Iterator<Item = T>,
+    close: &str,
+    write: impl Fn(&mut fmt::Formatter<'_>, T) -> fmt::Result,
+) -> fmt::Result {
+    f.write_str(open)?;
+    for (i, item) in items.enumerate() {
+        if i > 0 {
+            f.write_str(", ")?;
+        }
+        write(f, item)?;
+    }
+    f.write_str(close)
 }
 
 /// A finite float as the JSON number its message form writes, which reads back as the same
@@ -141,27 +187,17 @@ impl fmt::Display for MetaValue {
             MetaValue::DateTime(d) => write!(f, "{d}"),
             MetaValue::OffsetDateTime(d) => write!(f, "{d}"),
             MetaValue::Instant(i) => write!(f, "{i}"),
-            MetaValue::List(items) => {
-                f.write_str("[")?;
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{item}")?;
-                }
-                f.write_str("]")
-            }
+            MetaValue::List(items) => joined(f, "[", items.iter(), "]", |f, v| v.fmt(f)),
             MetaValue::Record(fields) => {
-                f.write_str("{")?;
-                for (i, (k, v)) in fields.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{k}={v}")?;
-                }
-                f.write_str("}")
+                joined(f, "{", fields.iter(), "}", |f, (k, v)| write!(f, "{k}={v}"))
             }
-            MetaValue::Issues(issues) => write!(f, "[{}]", issues.to_string().replace('\n', ", ")),
+            // Each issue's path and message as they are: the specification gives issues no
+            // message form, and the escapes of a log are written once, by what writes the log.
+            MetaValue::Issues(issues) => joined(f, "[", issues.iter(), "]", |f, issue| {
+                let path = issue.path().to_string();
+                let path = if path.is_empty() { "(root)" } else { &path };
+                write!(f, "{path}: {}", issue.message())
+            }),
         }
     }
 }
@@ -193,6 +229,60 @@ impl PartialEq for MetaValue {
 }
 
 impl Eq for MetaValue {}
+
+/// Written as a derived `Debug` writes it, for 32 levels of lists, records and issues, and `[..]`
+/// or `{..}` below them: pretty `Debug` takes time growing with the cube of the depth.
+impl fmt::Debug for MetaValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn tuple(f: &mut fmt::Formatter<'_>, name: &str, value: &dyn fmt::Debug) -> fmt::Result {
+            f.debug_tuple(name).field(value).finish()
+        }
+        match self {
+            MetaValue::Bool(v) => tuple(f, "Bool", v),
+            MetaValue::Int(v) => tuple(f, "Int", v),
+            MetaValue::UInt(v) => tuple(f, "UInt", v),
+            MetaValue::Float32(v) => tuple(f, "Float32", v),
+            MetaValue::Float64(v) => tuple(f, "Float64", v),
+            MetaValue::Decimal(v) => tuple(f, "Decimal", v),
+            MetaValue::String(v) => tuple(f, "String", v),
+            MetaValue::Uuid(v) => tuple(f, "Uuid", v),
+            MetaValue::Uri(v) => tuple(f, "Uri", v),
+            MetaValue::Date(v) => tuple(f, "Date", v),
+            MetaValue::Time(v) => tuple(f, "Time", v),
+            MetaValue::DateTime(v) => tuple(f, "DateTime", v),
+            MetaValue::OffsetDateTime(v) => tuple(f, "OffsetDateTime", v),
+            MetaValue::Instant(v) => tuple(f, "Instant", v),
+            MetaValue::List(items) => tuple(f, "List", &Levels(items)),
+            MetaValue::Record(fields) => tuple(f, "Record", &Levels(fields)),
+            MetaValue::Issues(issues) => tuple(f, "Issues", issues),
+        }
+    }
+}
+
+/// A list or record of metadata, written by [`shown`].
+struct Levels<'a, T>(&'a T);
+
+impl fmt::Debug for Levels<'_, Vec<MetaValue>> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        shown(
+            f,
+            !self.0.is_empty(),
+            |f| self.0.fmt(f),
+            |f| f.debug_list().finish_non_exhaustive(),
+        )
+    }
+}
+
+impl fmt::Debug for Levels<'_, BTreeMap<String, MetaValue>> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        shown(
+            f,
+            !self.0.is_empty(),
+            |f| self.0.fmt(f),
+            |f| f.debug_map().finish_non_exhaustive(),
+        )
+    }
+}
 
 impl Hash for MetaValue {
     fn hash<H: Hasher>(&self, state: &mut H) {

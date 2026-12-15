@@ -66,6 +66,7 @@ mod meta;
 mod path;
 mod presence;
 mod properties;
+mod shown;
 mod value;
 mod vocabulary;
 

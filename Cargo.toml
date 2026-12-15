@@ -9,7 +9,7 @@ repository = "https://github.com/raoh-project/raoh-rust"
 readme = "README.md"
 keywords = ["decoder", "validation", "json", "parse", "domain"]
 categories = ["parsing", "encoding"]
-exclude = [".github/", "scripts/", "conformance/"]
+exclude = [".github/", "scripts/", "conformance/", "checks/"]
 
 [dependencies]
 serde = "1"

@@ -4,6 +4,36 @@
 
 ### Changed
 
+- A `Node` nests arrays and objects at most 128 deep, as deeply as `from_str` reads them, and
+  `Node::depth` says how deep one is. A program could build one as deeply as it liked, and
+  dropping, cloning, comparing, formatting or decoding it went a call deeper on the thread's
+  stack for each level, so a node nested 100000 deep overflowed the stack: dropping input after a
+  run had stopped in it aborted the process. Now the stack those operations take is bounded; on
+  Linux, macOS and Windows every one of them on the deepest node fits in 256 KiB. Metadata keeps
+  no such bound, so that how deep it nests never changes what a decoder gives: a `one_of` whose
+  candidates fail deep inside one another still reports `one_of_failed`.
+- `Node::Array` holds a `JsonArray` instead of a `Vec<Node>`. `JsonArray::new` and its `TryFrom`
+  build one from a `Vec<Node>` and refuse, with `BuildError::TooDeep`, an element nested 128
+  deep already. It derefs to `[Node]`, goes over its elements with `IntoIterator` by value or by
+  reference, and gives the vector back with `into_vec`. It cannot be changed in place, as a
+  `JsonObject` cannot: a program that pushed to or changed the vector of an array builds the
+  vector and then the array, or takes it apart with `into_vec` first. `Elements` is no longer
+  implemented for `Vec<Node>`, which is not a node.
+- `JsonObject::new` gives a `BuildError` instead of a `String`: `NameTwice` with the name that is
+  there twice, or `TooDeep`.
+- `Elements::get` is `Elements::element`, and `Members::get` is `Members::member`. A type that
+  has a `get` of its own, or derefs to one that has, as `JsonArray`, `JsonObject` and
+  `serde_json`'s `Vec<Value>` and `Map` do, gave its own `get` or the trait's depending on whether
+  the trait was in scope, and the two give different types. An implementation of either trait
+  renames its `get`.
+- `Serialize` of an `Issue` or `Issues` writes the members of each issue in the order `path`,
+  `code`, `message`, `meta`, with or without `preserve_order`, and no longer builds a
+  `serde_json::Value` first. Without `preserve_order` it wrote them sorted by name, as `to_json`
+  still gives them, since a `serde_json::Value` keeps the members of an object sorted then.
+- `Debug` of an array, object, list, record or issues writes 32 levels of them and `..` in place
+  of what is below them (`[..]`, `JsonObject { .. }`, `{..}`, `Issues(..)`); above that it writes
+  what the derived `Debug` wrote. Writing pretty takes time growing with the cube of the depth:
+  issues 256 deep took 20 seconds and 15 MB.
 - A run goes at most 128 `lazy` decoders deep along one chain of calls, as the Raoh
   Specification's `evaluation.md` fixes. A run that would enter the 129th stops there, before
   that `lazy` builds or runs its decoder, and reports the limit and the path of the `lazy` it did
@@ -36,7 +66,11 @@
 
 ### Fixed
 
-- A `list` over an `Elements` whose `get` gives nothing at an index below `len` panics there,
+- The message form of issues in metadata writes each issue's path and message as they are. It
+  wrote them with the escapes of a log, so issues nested in a message that wrote them had every
+  backslash doubled at each level, twice as many for each level deeper; the escapes are written
+  once, by what writes the log. The Raoh Specification gives issues no message form.
+- A `list` over an `Elements` whose `element` gives nothing at an index below `len` panics there,
   naming the index, and so does `iter`. They passed over that index, so every later element was
   decoded at the index before its own and its issues named the wrong element, and the list came
   out shorter than the array with nothing reported. A list reads each element at its own index.

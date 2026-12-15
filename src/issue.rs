@@ -1,11 +1,12 @@
 //! What a failed decode reports.
 
 use crate::message::{MessageResolver, Messages};
-use crate::meta::MetaValue;
+use crate::meta::{JsonOf, MetaValue, to_json};
 use crate::path::{Path, Pointer, write_for_log};
+use crate::shown::shown;
 use indexmap::IndexMap;
-use serde::ser::{Serialize, SerializeSeq, Serializer};
-use serde_json::{Map, Value};
+use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -155,18 +156,26 @@ impl Issue {
     /// The issue as a JSON object of `path`, `code`, `message` and `meta`, with the message written
     /// by `resolver`.
     pub fn to_json_with(&self, resolver: &(impl MessageResolver + ?Sized)) -> Value {
-        let mut object = Map::new();
-        object.insert("path".into(), self.inner.path.to_string().into());
-        object.insert("code".into(), self.code().into());
-        object.insert("message".into(), self.message_with(resolver).into());
-        let meta: Map<String, Value> = self
-            .inner
-            .meta
-            .iter()
-            .map(|(k, v)| (k.clone(), v.to_json_with(resolver)))
-            .collect();
-        object.insert("meta".into(), Value::Object(meta));
-        Value::Object(object)
+        to_json(&JsonOf(self, resolver))
+    }
+}
+
+impl<R: MessageResolver + ?Sized> Serialize for JsonOf<'_, Issue, R> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let JsonOf(issue, resolver) = *self;
+        let mut object = serializer.serialize_map(Some(4))?;
+        object.serialize_entry("path", &issue.inner.path.to_string())?;
+        object.serialize_entry("code", issue.code())?;
+        object.serialize_entry("message", &issue.message_with(resolver))?;
+        object.serialize_entry("meta", &JsonOf(&issue.inner.meta, resolver))?;
+        object.end()
+    }
+}
+
+impl<R: MessageResolver + ?Sized> Serialize for JsonOf<'_, Issues, R> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let JsonOf(issues, resolver) = *self;
+        serializer.collect_seq(issues.iter().map(|issue| JsonOf(issue, resolver)))
     }
 }
 
@@ -188,14 +197,14 @@ impl std::error::Error for Issue {}
 /// [`Issues::to_json`] writes each issue.
 impl Serialize for Issue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.to_json_with(Messages::english()).serialize(serializer)
+        JsonOf(self, Messages::english()).serialize(serializer)
     }
 }
 
 /// Every issue a decode found, in the order it found them.
 ///
 /// A decode that fails returns at least one issue.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Issues(Vec<Issue>);
 
 impl Issues {
@@ -272,7 +281,20 @@ impl Issues {
 
     /// As [`to_json`](Self::to_json), with the messages written by `resolver`.
     pub fn to_json_with(&self, resolver: &(impl MessageResolver + ?Sized)) -> Value {
-        Value::Array(self.0.iter().map(|i| i.to_json_with(resolver)).collect())
+        to_json(&JsonOf(self, resolver))
+    }
+}
+
+/// Written as the derived `Debug` wrote it, for 32 levels of lists, records and issues, and
+/// `Issues(..)` below them.
+impl fmt::Debug for Issues {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        shown(
+            f,
+            !self.0.is_empty(),
+            |f| f.debug_tuple("Issues").field(&self.0).finish(),
+            |f| f.debug_tuple("Issues").finish_non_exhaustive(),
+        )
     }
 }
 
@@ -335,11 +357,7 @@ impl std::error::Error for Issues {}
 /// Written as [`Issues::to_json`] writes them.
 impl Serialize for Issues {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for issue in &self.0 {
-            seq.serialize_element(issue)?;
-        }
-        seq.end()
+        JsonOf(self, Messages::english()).serialize(serializer)
     }
 }
 

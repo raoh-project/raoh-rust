@@ -22,6 +22,14 @@ jobs:
       - run: cargo clippy --all-features --all-targets -- -D warnings
       - run: cargo test --all-features
       - run: cargo test
+      # How much stack each level of the deepest values takes depends on the build, so they are
+      # gone down in an optimized one too.
+      - run: cargo test --release --all-features --test deep_values
+      # As a crate that turns on none of raoh's features sees it, which raoh's own tests cannot:
+      # its dev-dependencies turn on serde_json's arbitrary_precision and preserve_order.
+      - name: default features
+        working-directory: checks/default-features
+        run: cargo test
       - run: cargo doc --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
@@ -35,10 +43,23 @@ jobs:
       # MSRV-aware resolver picks versions compatible with rust-version where it can.
       - run: cargo generate-lockfile
       # trybuild's expected compiler output is that of the job above, so it runs only there.
-      # How much stack a run through `lazy` takes depends on the compiler, so lazy_depth runs here
-      # too.
-      - run: cargo test --all-features --lib --test combinators --test lazy_depth
+      # How much stack a run through `lazy`, or going down the deepest values, takes depends on
+      # the compiler, so lazy_depth and deep_values run here too.
+      - run: cargo test --all-features --lib --test combinators --test lazy_depth --test deep_values
       - run: cargo test --all-features --doc
+
+  # How much stack each level takes depends on the target as well, and the main thread of a
+  # Windows program has 1 MiB.
+  targets:
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.94.0
+      - run: cargo test --all-features --test deep_values --test lazy_depth
+      - run: cargo test --release --all-features --test deep_values --test lazy_depth
 
   # The cases of the Raoh Specification at the commit conformance/spec.lock pins, run on this
   # crate and checked by that commit's raoh-verify against conformance/conformance.json.

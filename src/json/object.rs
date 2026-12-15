@@ -343,7 +343,7 @@ impl<D: Decoder<Json>> FieldSet for Field<D> {
         let at = path.key(&self.name);
         match input.view() {
             View::Object(members) => {
-                let member = members.get(&self.name).unwrap_or(missing());
+                let member = members.member(&self.name).unwrap_or(missing());
                 self.decoder.decode_at(member, &at)
             }
             _ => Err(type_mismatch(&at, "object", input).into()),
@@ -385,7 +385,7 @@ impl<D: Decoder<Json>> FieldSet for OptionalField<D> {
             return Ok(None);
         };
         members
-            .get(&self.name)
+            .member(&self.name)
             .map(|member| self.decoder.decode_at(member, &path.key(&self.name)))
             .transpose()
     }
@@ -422,7 +422,7 @@ impl<D: Decoder<Json>> FieldSet for PresenceField<D> {
         let View::Object(members) = input.view() else {
             return Ok(Presence::Absent);
         };
-        match members.get(&self.name) {
+        match members.member(&self.name) {
             None => Ok(Presence::Absent),
             Some(member) if matches!(member.view(), View::Null) => Ok(Presence::Null),
             Some(member) => self

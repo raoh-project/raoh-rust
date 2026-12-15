@@ -441,6 +441,12 @@ almost every number is, so reading a number allocates nothing. Every object keep
 the order written. A name written twice in one object, and arrays and objects nested more than
 128 deep, are `invalid_format`, as is text that is not JSON.
 
+A program builds a `Node` from `Node::Array` with a `raoh::json::JsonArray` and `Node::Object`
+with a `raoh::json::JsonObject`, nested at most as deeply: `JsonArray::new` and `JsonObject::new`
+refuse to build one deeper, so every node is one that dropping, cloning, formatting and decoding go
+down within a bounded stack. `Debug` writes 32 levels of arrays and objects, and `..` in place of
+what is below them.
+
 `serde_json::Value` is one too, for an application that already has one, from a web framework
 for instance. Its numbers keep their text only with `serde_json`'s `arbitrary_precision` feature,
 which this crate's feature of the same name turns on, and then `serde_json` holds every number as

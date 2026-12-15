@@ -79,7 +79,7 @@ impl View<'_> {
 ///
 /// # Laws
 ///
-/// `get` gives an element for every index below `len`, and nothing from `len` on.
+/// `element` gives an element for every index below `len`, and nothing from `len` on.
 ///
 /// An array of the input model is a sequence of values with no gaps in it, so an index below `len`
 /// with no element is not something a decoder can read or report: a decoder that reads the array
@@ -95,29 +95,33 @@ pub trait Elements {
     }
 
     /// The element at `index`.
-    fn get(&self, index: usize) -> Option<&Json>;
+    ///
+    /// It is not named `get`, so that a type that also has a `get` of its own, or reaches the
+    /// `get` of a slice through `Deref`, gives its own element from `get` whether or not this
+    /// trait is in scope.
+    fn element(&self, index: usize) -> Option<&Json>;
 }
 
 impl<'a> dyn Elements + 'a {
-    /// The elements in order, the `n`th the one `get` gives at `n`.
+    /// The elements in order, the `n`th the one `element` gives at `n`.
     ///
     /// # Panics
     ///
-    /// On reaching an index below `len` at which `get` gives nothing.
+    /// On reaching an index below `len` at which `element` gives nothing.
     pub fn iter(&self) -> impl Iterator<Item = &Json> + '_ {
-        (0..self.len()).map(|index| self.element(index))
+        (0..self.len()).map(|index| self.at(index))
     }
 
     /// The element at `index`, which is below `len`.
     ///
     /// # Panics
     ///
-    /// When `get` gives nothing at `index`, which the laws of [`Elements`] rule out.
-    pub(crate) fn element(&self, index: usize) -> &Json {
-        match self.get(index) {
+    /// When `element` gives nothing at `index`, which the laws of [`Elements`] rule out.
+    pub(crate) fn at(&self, index: usize) -> &Json {
+        match self.element(index) {
             Some(element) => element,
             None => panic!(
-                "Elements::get gave nothing at index {index}, below len {}",
+                "Elements::element gave nothing at index {index}, below len {}",
                 self.len()
             ),
         }
@@ -130,8 +134,8 @@ impl<'a> dyn Elements + 'a {
 ///
 /// `try_each` hands the members to its visitor in the same order every time it is called, each
 /// once, `len` of them, with no name twice, and hands none after the visitor gives
-/// [`ControlFlow::Break`]. `get` gives the value `try_each` hands with that name, and nothing for
-/// a name it does not hand. Field decoders find members with `get`, and `dict` and the strict
+/// [`ControlFlow::Break`]. `member` gives the value `try_each` hands with that name, and nothing
+/// for a name it does not hand. Field decoders find members with `member`, and `dict` and the strict
 /// decoders go over them with `try_each`, so a value one sees and the other does not is decoded
 /// by one and reported unknown, or left out, by the other. A run that stops in the middle of a
 /// `dict` reads no member after the one it stopped at.
@@ -145,7 +149,9 @@ pub trait Members {
     }
 
     /// The value of the member `name`.
-    fn get(&self, name: &str) -> Option<&Json>;
+    ///
+    /// It is not named `get`, for the reason [`Elements::element`] is not.
+    fn member(&self, name: &str) -> Option<&Json>;
 
     /// Hands the members to `visit` in the order of the object, until it gives
     /// [`ControlFlow::Break`], and gives `Break` then and `Continue` when it handed them all.
@@ -320,7 +326,7 @@ impl Elements for Vec<Value> {
         self.as_slice().len()
     }
 
-    fn get(&self, index: usize) -> Option<&Json> {
+    fn element(&self, index: usize) -> Option<&Json> {
         self.as_slice().get(index).map(|v| v as &Json)
     }
 }
@@ -332,7 +338,7 @@ impl Members for serde_json::Map<String, Value> {
         serde_json::Map::len(self)
     }
 
-    fn get(&self, name: &str) -> Option<&Json> {
+    fn member(&self, name: &str) -> Option<&Json> {
         serde_json::Map::get(self, name).map(|v| v as &Json)
     }
 
@@ -368,15 +374,15 @@ mod tests {
             (View::Array(a), View::Array(b)) => {
                 assert_eq!(a.len(), b.len());
                 for i in 0..a.len() {
-                    laws(a.get(i).expect("an element below len"));
+                    laws(a.element(i).expect("an element below len"));
                 }
-                assert!(a.get(a.len()).is_none());
+                assert!(a.element(a.len()).is_none());
                 assert_eq!(a.iter().count(), a.len());
             }
             (View::Object(a), View::Object(b)) => {
                 let mut seen: Vec<(String, *const u8)> = Vec::new();
                 a.each(&mut |name, member| {
-                    let found = a.get(name).expect("get finds what each hands");
+                    let found = a.member(name).expect("member finds what each hands");
                     assert!(
                         at_same_place(found, member),
                         "get and each differ at {name}"
@@ -405,7 +411,7 @@ mod tests {
                 names.sort_unstable();
                 names.dedup();
                 assert_eq!(names.len(), seen.len(), "a name twice");
-                assert!(a.get("not a member of any object here").is_none());
+                assert!(a.member("not a member of any object here").is_none());
             }
             (a, b) => panic!("{} then {}", a.kind(), b.kind()),
         }
