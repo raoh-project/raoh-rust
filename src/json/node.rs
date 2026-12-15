@@ -4,8 +4,10 @@ use super::input::{Elements, Input, Json, Members, Number, View, is_number, numb
 use crate::issue::Issue;
 use crate::{codes, message_keys};
 use arrayvec::ArrayString;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Deref};
 use std::str::FromStr;
+
+mod lifecycle;
 
 /// A JSON value as the Raoh Specification's input model has it: every number keeps its lexeme,
 /// and every object its members in the order they were written, with no name twice.
@@ -21,7 +23,10 @@ use std::str::FromStr;
 /// let (price, delta) = price.decode(&node).unwrap();
 /// assert_eq!((price.to_string(), delta.is_sign_negative()), ("1.50".to_owned(), true));
 /// ```
-#[derive(Clone, Debug)]
+///
+/// A node built in a program can be nested deeper than [`from_str`](super::from_str) reads.
+/// Dropping, cloning and formatting it with `Debug` take no more stack for a deeper node: `Debug`
+/// writes 32 levels of arrays and objects, and `..` in place of what is below them.
 pub enum Node {
     /// `null`.
     Null,
@@ -32,7 +37,7 @@ pub enum Node {
     /// A string.
     String(String),
     /// An array.
-    Array(Vec<Node>),
+    Array(JsonArray),
     /// An object.
     Object(JsonObject),
 }
@@ -47,6 +52,79 @@ impl Input for Node {
             Node::Array(a) => View::Array(a),
             Node::Object(o) => View::Object(o),
         }
+    }
+}
+
+/// The elements of a JSON array, in order.
+///
+/// ```
+/// use raoh::json::{JsonArray, Node};
+///
+/// let array: JsonArray = vec![Node::Null, Node::Bool(true)].into();
+/// assert_eq!(array.len(), 2);
+/// let elements: Vec<Node> = array.into_vec();
+/// assert!(matches!(elements[1], Node::Bool(true)));
+/// ```
+#[derive(Default)]
+pub struct JsonArray(Vec<Node>);
+
+impl JsonArray {
+    /// The elements.
+    pub fn as_slice(&self) -> &[Node] {
+        &self.0
+    }
+
+    /// The elements, owned.
+    pub fn into_vec(mut self) -> Vec<Node> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl From<Vec<Node>> for JsonArray {
+    fn from(elements: Vec<Node>) -> Self {
+        Self(elements)
+    }
+}
+
+impl FromIterator<Node> for JsonArray {
+    fn from_iter<I: IntoIterator<Item = Node>>(elements: I) -> Self {
+        Self(elements.into_iter().collect())
+    }
+}
+
+impl Deref for JsonArray {
+    type Target = [Node];
+
+    fn deref(&self) -> &[Node] {
+        &self.0
+    }
+}
+
+impl IntoIterator for JsonArray {
+    type Item = Node;
+    type IntoIter = std::vec::IntoIter<Node>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_vec().into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a JsonArray {
+    type Item = &'a Node;
+    type IntoIter = std::slice::Iter<'a, Node>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Elements for JsonArray {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn get(&self, index: usize) -> Option<&Json> {
+        self.0.get(index).map(|v| v as &Json)
     }
 }
 
@@ -117,7 +195,7 @@ impl std::fmt::Display for Lexeme {
 }
 
 /// The members of a JSON object, in the order they were written, with no name twice.
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 pub struct JsonObject {
     members: Vec<(String, Node)>,
     /// For an object of more than [`SCANNED`] members, the positions of the members sorted by
@@ -307,7 +385,7 @@ impl<'a> Reader<'a> {
         self.space();
         if self.bytes.get(self.at) == Some(&b']') {
             self.at += 1;
-            return Ok(Node::Array(elements));
+            return Ok(Node::Array(elements.into()));
         }
         loop {
             elements.push(self.value()?);
@@ -316,7 +394,7 @@ impl<'a> Reader<'a> {
                 Some(b',') => self.at += 1,
                 Some(b']') => {
                     self.at += 1;
-                    return Ok(Node::Array(elements));
+                    return Ok(Node::Array(elements.into()));
                 }
                 _ => return Err(Stop(self.at)),
             }

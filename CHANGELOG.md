@@ -4,6 +4,10 @@
 
 ### Changed
 
+- `Node::Array` holds a `JsonArray` instead of a `Vec<Node>`. `JsonArray` is built `From` a
+  `Vec<Node>` or collected from nodes, derefs to `[Node]`, goes over its elements with
+  `IntoIterator` by value or by reference, and gives the vector back with `into_vec`. A node
+  built in a program as `Node::Array(elements)` is built as `Node::Array(elements.into())`.
 - A run goes at most 128 `lazy` decoders deep along one chain of calls, as the Raoh
   Specification's `evaluation.md` fixes. A run that would enter the 129th stops there, before
   that `lazy` builds or runs its decoder, and reports the limit and the path of the `lazy` it did
@@ -36,6 +40,12 @@
 
 ### Fixed
 
+- Dropping, cloning or formatting with `Debug` a `Node`, `JsonArray` or `JsonObject` nested
+  deeper than `from_str` reads, which a program can build, takes no more stack for a deeper one.
+  Each went one call deeper for each level, and a node nested 100000 deep overflowed the stack:
+  dropping it after a run had stopped in it aborted the process. `Debug` writes 32 levels of
+  arrays and objects, and `..` in place of what is below them; above that it writes what the
+  derived `Debug` wrote.
 - A `list` over an `Elements` whose `get` gives nothing at an index below `len` panics there,
   naming the index, and so does `iter`. They passed over that index, so every later element was
   decoded at the index before its own and its issues named the wrong element, and the list came
