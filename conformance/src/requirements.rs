@@ -34,7 +34,7 @@ pub struct Contract {
 /// Every condition the catalogue puts on the arguments of a form.
 pub fn in_catalog(operations: &Value) -> Result<BTreeSet<Contract>, String> {
     let mut out = BTreeSet::new();
-    for (feature, entry) in forms(operations) {
+    for (feature, entry) in forms(operations)? {
         for requirement in entry["requires"].as_array().into_iter().flatten() {
             let check = requirement["check"]
                 .as_str()
@@ -428,14 +428,22 @@ pub const PROBES: &[Probe] = &[
 mod tests {
     use super::*;
     use serde_json::{Map, json};
+    use std::collections::BTreeMap;
 
-    /// A catalogue whose only conditions are `contracts`, each operation on one receiver.
+    /// A catalogue whose only conditions are `contracts`: one form for each feature, each
+    /// operation on one receiver.
     fn catalogue(contracts: &BTreeSet<Contract>) -> Value {
+        let mut forms: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        for c in contracts {
+            forms
+                .entry(c.feature.as_str())
+                .or_default()
+                .push(json!({ "check": c.check, "args": c.args }));
+        }
         let mut sections = Map::new();
         let mut operations = Vec::new();
-        for c in contracts {
-            let requires = json!([{ "check": c.check, "args": c.args }]);
-            let parts: Vec<&str> = c.feature.splitn(3, '.').collect();
+        for (feature, requires) in forms {
+            let parts: Vec<&str> = feature.splitn(3, '.').collect();
             match parts[..] {
                 ["operation", kind, name] => {
                     let receiver = if kind == "list" { "list<E>" } else { kind };
@@ -456,7 +464,7 @@ mod tests {
                         .unwrap()
                         .insert(name.to_owned(), json!({ "requires": requires }));
                 }
-                _ => panic!("{}", c.feature),
+                _ => panic!("{feature}"),
             }
         }
         sections.insert("operations".into(), Value::Array(operations));
@@ -467,18 +475,10 @@ mod tests {
         PROBES.iter().map(Probe::contract).collect()
     }
 
-    fn quietly<T>(f: impl FnOnce() -> T) -> T {
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let out = f();
-        std::panic::set_hook(hook);
-        out
-    }
-
     #[test]
     fn raoh_meets_every_probe_on_a_catalogue_of_them() {
         assert_eq!(PROBES.len(), probed().len());
-        quietly(|| verify(&catalogue(&probed()))).unwrap();
+        verify(&catalogue(&probed())).unwrap();
     }
 
     #[test]
@@ -508,6 +508,31 @@ mod tests {
     }
 
     #[test]
+    fn two_forms_with_one_feature_id_are_refused_rather_than_taken_for_one() {
+        let ordered = json!([{ "check": "nonempty", "args": ["elements"] }]);
+        let operations = json!({ "operations": [
+            { "name": "containsAll", "receivers": ["list<E>"], "requires": ordered },
+            { "name": "containsAll", "receivers": ["list<string>"], "requires": [] },
+        ]});
+        let error = in_catalog(&operations).unwrap_err();
+        assert!(error.contains("operation.list.containsAll"), "{error}");
+    }
+
+    #[test]
+    fn each_condition_of_a_form_is_a_contract_of_its_own() {
+        let operations = json!({ "constructors": { "pair": { "requires": [
+            { "check": "ordered", "args": ["min", "max"] },
+            { "check": "distinct", "args": ["min", "max"] },
+        ]}}});
+        let checks: Vec<String> = in_catalog(&operations)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.check)
+            .collect();
+        assert_eq!(checks, ["distinct", "ordered"]);
+    }
+
+    #[test]
     fn a_condition_the_catalogue_adds_has_no_probe() {
         let mut wanted = probed();
         // A condition on a receiver the probes do not cover yet, and one that is new.
@@ -521,7 +546,7 @@ mod tests {
             check: "nonnegative".into(),
             args: vec!["min".into()],
         });
-        let error = quietly(|| verify(&catalogue(&wanted))).unwrap_err();
+        let error = verify(&catalogue(&wanted)).unwrap_err();
         assert!(
             error.contains("operation.decimal.oneOf requires distinct on allowed: no probe"),
             "{error}"
@@ -541,7 +566,7 @@ mod tests {
             args: vec!["min".into(), "max".into()],
         };
         assert!(wanted.remove(&range));
-        let error = quietly(|| verify(&catalogue(&wanted))).unwrap_err();
+        let error = verify(&catalogue(&wanted)).unwrap_err();
         assert!(
             error.contains(
                 "operation.int32.range requires ordered on min, max: not in the catalogue"
@@ -553,7 +578,7 @@ mod tests {
             args: vec!["max".into(), "min".into()],
             ..range
         });
-        let error = quietly(|| verify(&catalogue(&wanted))).unwrap_err();
+        let error = verify(&catalogue(&wanted)).unwrap_err();
         assert!(error.contains("on max, min: no probe"), "{error}");
         assert!(
             error.contains("on min, max: not in the catalogue"),
@@ -574,7 +599,7 @@ mod tests {
 
     fn one(p: Probe) -> Result<(), String> {
         let wanted = BTreeSet::from([p.contract()]);
-        quietly(|| verify_with(&catalogue(&wanted), &[p]))
+        verify_with(&catalogue(&wanted), &[p])
     }
 
     #[test]

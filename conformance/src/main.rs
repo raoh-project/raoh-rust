@@ -133,7 +133,12 @@ fn read_json(path: &Path) -> Result<Value, String> {
 
 /// Every form of the catalogue with its feature ID: each constructor, field kind, encoder and
 /// property kind, and each operation once for each kind of receiver it has.
-fn forms(operations: &Value) -> Vec<(String, &Value)> {
+///
+/// A feature ID names one form, so two forms that have the same one are an error: the ID of an
+/// operation keeps only the kind of its receiver, so `list<E>` and `list<string>` would both be
+/// `operation.list.<name>`, and every set of features or conditions built from them would take
+/// the two for one without a word.
+fn forms(operations: &Value) -> Result<Vec<(String, &Value)>, String> {
     let mut out = Vec::new();
     for (section, prefix) in [
         ("constructors", "decoder"),
@@ -158,14 +163,22 @@ fn forms(operations: &Value) -> Vec<(String, &Value)> {
             out.push((format!("operation.{kind}.{name}"), o));
         }
     }
-    out
+    let mut seen = BTreeSet::new();
+    for (feature, _) in &out {
+        if !seen.insert(feature.as_str()) {
+            return Err(format!(
+                "two forms of the catalogue have the feature ID {feature}"
+            ));
+        }
+    }
+    Ok(out)
 }
 
 /// The features the catalogue has: its constructors, fields, operations on each kind of receiver,
 /// encoders, properties and fixtures, with the `.message` facet of each form that takes one.
-fn catalogue_features(operations: &Value, fixtures: &Value) -> BTreeSet<String> {
+fn catalogue_features(operations: &Value, fixtures: &Value) -> Result<BTreeSet<String>, String> {
     let mut out = BTreeSet::new();
-    for (feature, entry) in forms(operations) {
+    for (feature, entry) in forms(operations)? {
         // Only constructors and operations have a message facet.
         let facets = feature.starts_with("decoder.") || feature.starts_with("operation.");
         let takes_message = entry["args"]
@@ -181,7 +194,7 @@ fn catalogue_features(operations: &Value, fixtures: &Value) -> BTreeSet<String> 
             out.insert(format!("fixture.{name}"));
         }
     }
-    out
+    Ok(out)
 }
 
 fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -250,7 +263,7 @@ fn run(args: Args) -> Result<(), String> {
     let fixtures = read_json(&args.spec.join("catalog/fixtures.json"))?;
     let catalog = Catalog::read(&operations)?;
     let binds = binds();
-    let bound: BTreeSet<String> = catalogue_features(&operations, &fixtures)
+    let bound: BTreeSet<String> = catalogue_features(&operations, &fixtures)?
         .into_iter()
         .filter(|f| binds.contains(f))
         .collect();
