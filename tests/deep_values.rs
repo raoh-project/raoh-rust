@@ -347,7 +347,8 @@ fn one_of_stops_the_run_rather_than_nest_metadata_past_the_limit() {
             serde_json::json!([inner])
         })
     };
-    // 84 levels of one_of_failed nest metadata 253 deep inside the top issue.
+    // 84 arrays and the string in them fail 85 one_of inside one another: the outermost holds
+    // candidates 3 * 85 = 255 deep. One array more would hold them 258 deep.
     let Err(DecodeError::Issues(found)) = ints().decode(&input(84)) else {
         panic!("84 levels fail with issues");
     };
